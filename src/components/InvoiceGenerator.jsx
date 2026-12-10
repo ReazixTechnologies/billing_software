@@ -11,6 +11,7 @@ import { staffForBusiness } from '../utils/staff';
 import { openWhatsAppShare } from '../utils/share';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { useCostCentres } from './useCostCentres';
+import SaleEntry from './SaleEntry';
 import { CostCentreSelect } from './CostCentrePicker';
 import { centreFields } from '../utils/costCentres';
 import { isExportOrSez, lutCoversDate, normaliseLutArn, fyOf } from '../utils/lut';
@@ -703,8 +704,23 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
   // that we have to see in invoice preview what we are entering". Focus
   // mode: hide the preview so the editor gets the full width during
   // heavy data entry.
+  // Sale Entry (components/SaleEntry.jsx): the MARG-style billing screen, the
+  // default for every shop; "Standard screen" brings back the card layout.
+  // Kept per computer (localStorage), like the other screen preferences.
+  const [saleEntry, setSaleEntry] = useState(() => {
+    try { return localStorage.getItem('reazix_billingScreen') !== 'standard'; } catch { return true; }
+  });
+  const switchScreen = (on) => {
+    setSaleEntry(on);
+    try { localStorage.setItem('reazix_billingScreen', on ? 'sale-entry' : 'standard'); } catch { /* sandboxed */ }
+    if (on) setPreviewCollapsed(true);
+  };
   const [previewCollapsed, setPreviewCollapsed] = useState(() => {
-    try { return localStorage.getItem('reazix_previewCollapsed') === '1'; } catch { return false; }
+    try {
+      // MARG has no preview beside the bill: Sale Entry opens with it hidden.
+      if (localStorage.getItem('reazix_billingScreen') !== 'standard') return true;
+      return localStorage.getItem('reazix_previewCollapsed') === '1';
+    } catch { return false; }
   });
   useEffect(() => {
     try { localStorage.setItem('reazix_previewCollapsed', previewCollapsed ? '1' : '0'); } catch { /* sandboxed */ }
@@ -3602,6 +3618,40 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [printOnOpen]);
 
+  // The Save button (top bar, and Save in Sale Entry). Gives the saved
+  // number, or null.
+  const handleSaveClick = async () => {
+    // v1.10.58 (#47) — refuse a blank invoice. Saving reserves an
+    // invoice number, so an empty save leaves a permanent gap in a
+    // sequence GST expects to be gapless.
+    const problem = validateForSave();
+    if (problem) { toast(problem, 'warning'); return null; }
+    try {
+      setSaving(true);
+      const no = await saveInvoiceToDB();
+      if (!no) return null;
+      clearDraft();
+      toast('Invoice saved', 'success');
+      await refreshSavedPdf(no);
+      return no;
+    } catch (err) {
+      if (err?.status !== 409) {  // 409 already handled by retry inside saveInvoiceToDB
+        console.error('Save failed', err);
+        toast('Save failed — try again', 'error');
+      }
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Sale Entry's Save: as in MARG, a saved new bill makes way for the next
+  // one. A bill opened for editing stays on screen.
+  const handleSaleEntrySave = async () => {
+    const no = await handleSaveClick();
+    if (no && !editingBill && onStartNew) { clearDraft(); onStartNew(); }
+  };
+
   const directPrint = async () => {
     if (!printRef.current) return;
     // v1.10.58 (#47) — same gate as Save: printing persists the bill and
@@ -4372,6 +4422,10 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
             </button>
           )}
           <HelpButton title="Invoice Generator — how to use" doc="invoices" />
+          <button type="button" className="btn btn-secondary" onClick={() => switchScreen(!saleEntry)}
+            title={saleEntry ? 'Use the card layout with the preview beside it' : 'Bill on the MARG-style Sale Entry screen'}>
+            {saleEntry ? 'Standard screen' : 'MARG-style screen'}
+          </button>
           {/* v1.10.37 — Auto-save status pill. Reported: prior plain
               grey text next to Back button looked unstyled. Now it's a
               proper chip with a coloured dot indicator that matches
@@ -4447,28 +4501,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
               also fires the same "save to Saved Invoices/ folder"
               + auto-print + Drive sync side effects that generatePDF
               does — minus the PDF file. */}
-          <button className="btn btn-primary" onClick={async () => {
-            // v1.10.58 (#47) — refuse a blank invoice. Saving reserves an
-            // invoice number, so an empty save leaves a permanent gap in a
-            // sequence GST expects to be gapless.
-            const problem = validateForSave();
-            if (problem) { toast(problem, 'warning'); return; }
-            try {
-              setSaving(true);
-              const no = await saveInvoiceToDB();
-              if (!no) return;
-              clearDraft();
-              toast('Invoice saved', 'success');
-              await refreshSavedPdf(no);
-            } catch (err) {
-              if (err?.status !== 409) {  // 409 already handled by retry inside saveInvoiceToDB
-                console.error('Save failed', err);
-                toast('Save failed — try again', 'error');
-              }
-            } finally {
-              setSaving(false);
-            }
-          }} disabled={saving}
+          <button className="btn btn-primary" onClick={handleSaveClick} disabled={saving}
           title="Save the invoice without downloading (Ctrl+S)">
             <Check size={18} /> {saving ? 'Saving…' : 'Save'}
           </button>
@@ -4542,6 +4575,38 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
           {/* Invoice Type: under the preview on the right; back here when the
               preview is hidden or the screen is narrow (the preview pane is
               off-screen then). */}
+          {saleEntry && (
+            <SaleEntry
+              title={invoiceType === 'tax-invoice' ? 'SALE ENTRY' : `${String(typeConfig?.label || 'Invoice').toUpperCase()} ENTRY`}
+              billNo={details.invoiceNumber}
+              date={details.invoiceDate}
+              onDateChange={(v) => setDetails(prev => ({ ...prev, invoiceDate: v }))}
+              readOnly={readOnlyDoc}
+              client={client}
+              onClientChange={(patch) => {
+                setClient(prev => ({ ...prev, ...patch }));
+                if ('name' in patch) setSelectedClientId(null);
+              }}
+              clientMatches={filteredClients}
+              onPickClient={selectSavedClient}
+              onNewClient={openAddClientModal}
+              items={items}
+              products={products}
+              taxInclusive={taxInclusive}
+              showGST={showGST}
+              onItemChange={handleItemChange}
+              onPickProduct={selectProduct}
+              onScan={(code, rowId) => addByBarcode(code, rowId)}
+              onRemoveItem={removeItem}
+              onDoneItems={jumpPastItems}
+              totals={totals}
+              onSave={handleSaleEntrySave}
+              onSavePrint={directPrint}
+              saving={saving}
+            />
+          )}
+          {saleEntry && <h3 className="section-title" style={{ margin: '0 0 0.75rem' }}>More details <span style={{ fontWeight: 400, fontSize: '0.8rem', color: 'var(--text-muted)' }}>(optional: type of bill, party's state and address, payment, terms)</span></h3>}
+
           {!invoiceTypeBesidePreview && invoiceTypeCard}
 
           {/* Client Modal */}
@@ -4829,7 +4894,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
           {/* Line Items */}
           <div className="glass-panel p-6 mb-6">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-              <h3 className="section-title" style={{ margin: 0 }}>Line Items <HelpButton title="Line Items" doc="invoices#items" size={16} /></h3>
+              <h3 className="section-title" style={{ margin: 0 }}>{saleEntry ? 'Bill options' : 'Line Items'} <HelpButton title="Line Items" doc="invoices#items" size={16} /></h3>
               {showGST && (
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', cursor: 'pointer', userSelect: 'none' }}>
                   <input type="checkbox" checked={taxInclusive} onChange={e => setTaxInclusive(e.target.checked)}
@@ -4839,7 +4904,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
                 </label>
               )}
             </div>
-            {!servicesMode && (
+            {!servicesMode && !saleEntry && (
               <div style={{ display: 'flex', alignItems: 'center', marginBottom: '0.75rem' }}>
                 <div className="search-box" style={{ maxWidth: '400px', flex: 1 }}>
                   <ScanBarcode size={16} className="search-icon" />
@@ -4851,7 +4916,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
                 <HelpButton title="Scanning barcodes" doc="invoices#scan-barcode" size={16} />
               </div>
             )}
-            {items.map((item, idx) => (
+            {!saleEntry && items.map((item, idx) => (
               <LineItem
                 key={item.id}
                 item={item}
@@ -4880,7 +4945,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
               />
             ))}
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-              <button className="btn btn-secondary mt-2" data-shortcut="new" onClick={addItem}><Plus size={18} /> Add Item</button>
+              {!saleEntry && <button className="btn btn-secondary mt-2" data-shortcut="new" onClick={addItem}><Plus size={18} /> Add Item</button>}
               {!hasDeliveryCharge && !servicesMode && (
                 <button type="button" className="btn btn-secondary mt-2" onClick={addDeliveryCharge}
                   title="Adds a 'Delivery charges' line, taxed at the goods' GST rate (composite supply)">

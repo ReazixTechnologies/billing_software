@@ -4,6 +4,36 @@ All notable changes to **Reazix Billing Software** are listed here.
 
 ---
 
+## [1.0.8] - 2026-12-10
+
+**New: Sale Entry, a billing screen laid out like MARG.**
+
+### How to update
+
+**Current version:** 1.0.7  →  **New version:** 1.0.8
+
+Click **Update** in the app's menu. Your invoices and settings are kept.
+
+### New
+- **Sale Entry screen** (opens on New Invoice): Bill No., Date and the
+  party at the top; a grid of PRODUCT, CODE, QTY, UNIT, RATE, DISC%, GST%
+  and AMOUNT with the line being typed highlighted; under it the item's
+  code and stock, and the bill's value, SGST / CGST and discount.
+- **Bill with the keyboard, as in MARG:** Enter moves Product → Qty →
+  Rate → Disc% → next line. Scan a barcode (or type the item code) and the
+  product is added, ready for the next scan. Type part of a name and pick
+  from the list with the arrows and Enter. Enter on an empty line goes to
+  Save. F2 goes to the party, Ctrl+Delete removes a line, Ctrl+S saves,
+  F11 prints.
+- **Save starts the next bill**, ready for the next customer.
+- Everything else is still there under **More details**: type of bill,
+  the party's state and address, prices including GST, delivery charges,
+  discount on the whole bill, payment, terms and the preview.
+- Prefer the old layout? **Standard screen** at the top switches back
+  (and **MARG-style screen** switches again).
+
+---
+
 ## [1.0.7] - 2026-11-13
 
 **Every barcode tag from MARG works: one product, many barcodes.**

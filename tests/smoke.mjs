@@ -157,6 +157,12 @@ const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, a
 // just passed 76/76. A timeout bounds how long we wait, not whether the page
 // is right, so it gets room; every assertion stays exactly as strict.
 ctx.setDefaultNavigationTimeout(120000);
+// 1.0.8: new invoices open on Sale Entry (the MARG-style screen). The checks
+// below were written for the standard card screen, so that is the default
+// here; Sale Entry has its own checks, which switch to it and back.
+await ctx.addInitScript(() => {
+  try { if (!localStorage.getItem('reazix_billingScreen')) localStorage.setItem('reazix_billingScreen', 'standard'); } catch { /* storage blocked */ }
+});
 ctx.setDefaultTimeout(60000);
 const page = await ctx.newPage();
 
@@ -1725,6 +1731,65 @@ try {
       /2 barcodes/.test(lotText) && jeans2?.barcode === '901' && JSON.stringify(jeans2?.barcodes) === '["007001","007002"]' && jeans2?.stock === 0 && jeans2?.sellingPrice === 999,
       JSON.stringify(jeans2 && { b: jeans2.barcode, bs: jeans2.barcodes, st: jeans2.stock }));
     await page.evaluate(async (ids) => { for (const id of ids) await fetch(`/api/products/${encodeURIComponent(id)}`, { method: 'DELETE' }); }, imported.map((x) => x.id));
+  }
+
+  // ---- 1.0.8: Sale Entry, the MARG-style billing screen ----------------------
+  {
+    const getJ = (url) => page.evaluate(async (u) => (await fetch(u)).json(), url);
+    const postJ = (url, body) => page.evaluate(async ({ url, body }) => (await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json().catch(() => null), { url, body });
+    await postJ('/api/products', { id: 'smoketest-se1', name: 'Smoke SE Shirt', barcode: 'SE418', barcodes: ['SE3955'], sellingPrice: 1050, rate: 1050, taxPercent: 5, unit: 'PCS', stock: 5 });
+    await postJ('/api/products', { id: 'smoketest-se2', name: 'Smoke SE Jeans', barcode: 'SE405', sellingPrice: 1650, rate: 1650, taxPercent: 5, unit: 'PCS', stock: 5 });
+    await page.evaluate(() => {
+      localStorage.setItem('reazix_billingScreen', 'sale-entry');
+      sessionStorage.removeItem('gst_editingBill'); sessionStorage.removeItem('gst_invoiceDraft'); sessionStorage.setItem('gst_currentView', 'new');
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    await sleep(2500);
+    await dismissFirstRun(page);
+    await page.waitForSelector('[data-sale-entry]', { timeout: 20000 });
+    const seCell = (n, col) => page.locator(`[data-se-col="${col}"]`).nth(n);
+    const party = page.getByLabel('Party name');
+    await party.fill('Smoke Test Client');
+    await party.press('Enter');
+    await sleep(400);
+    const afterParty = await page.evaluate(() => document.activeElement?.getAttribute('data-se-col'));
+    // A purchase lot's barcode (the tag MARG printed) adds the product; the cursor waits on the next line for the next scan.
+    await seCell(0, 'product').fill('SE3955');
+    await page.keyboard.press('Enter');
+    await sleep(800);
+    const afterScan = await page.evaluate(() => document.activeElement?.getAttribute('data-se-col'));
+    // A name picks from the matches; then Qty 2, Rate as it is, Disc% 10.
+    await seCell(1, 'product').fill('smoke se jea');
+    await sleep(400);
+    const listShown = await page.locator('.se-list-item').count();
+    await page.keyboard.press('Enter');
+    await sleep(700);
+    await page.keyboard.type('2'); await page.keyboard.press('Enter'); await sleep(200);
+    await page.keyboard.press('Enter'); await sleep(200);
+    await page.keyboard.type('10'); await page.keyboard.press('Enter'); await sleep(700);
+    const grid = await page.locator('[data-se-line]').evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll('td')].map((td) => td.querySelector('input')?.value ?? td.innerText.trim())));
+    const shownTotal = await page.locator('[data-se-total]').innerText();
+    check('1.0.8 Sale Entry: party, a lot barcode, a name pick, Qty and Disc% by keyboard alone',
+      afterParty === 'product' && afterScan === 'product' && listShown >= 1
+        && grid[0]?.[0] === 'Smoke SE Shirt' && grid[0]?.[1] === 'SE418' && grid[1]?.[0] === 'Smoke SE Jeans' && grid[1]?.[2] === '2' && grid[1]?.[5] === '10'
+        && grid.length === 3 && grid[2]?.[0] === '',
+      JSON.stringify({ afterParty, afterScan, listShown, grid: grid.map((r) => r.slice(0, 6)) }));
+    // Save: the bill is stored like any other, and a blank bill is ready for the next customer.
+    await page.locator('[data-sale-entry]').getByRole('button', { name: 'Save', exact: true }).click();
+    await sleep(4000);
+    await page.waitForSelector('[data-sale-entry]', { timeout: 20000 });
+    const saved = (await getJ('/api/bills')).filter((b) => b.clientName === 'Smoke Test Client' && (b.data?.items || []).some((i) => i.name === 'Smoke SE Shirt'));
+    const its = saved[0]?.data?.items || [];
+    const fmt = (n) => (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const nextGrid = await page.locator('[data-se-col="product"]').evaluateAll((els) => els.map((e) => e.value));
+    check('1.0.8 Sale Entry: Save stores the bill (items, Disc%, total as shown) and opens a blank bill',
+      saved.length === 1 && its.length === 2
+        && its[0].productId === 'smoketest-se1' && Number(its[0].quantity) === 1 && Number(its[0].rate) === 1050
+        && its[1].productId === 'smoketest-se2' && Number(its[1].quantity) === 2 && its[1].discountType === 'percent' && Number(its[1].discount) === 10
+        && fmt(saved[0].totalAmount) === shownTotal && nextGrid.length === 1 && nextGrid[0] === '',
+      JSON.stringify({ n: saved.length, items: its.map((i) => [i.name, i.quantity, i.rate, i.discount, i.discountType]), total: saved[0]?.totalAmount, shownTotal, nextGrid }));
+    await page.evaluate(() => localStorage.setItem('reazix_billingScreen', 'standard'));
   }
 
   // ---- v1.10.78: issues #92, #93 -------------------------------------------
