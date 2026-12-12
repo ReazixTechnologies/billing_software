@@ -1047,6 +1047,7 @@ export default function PrintSettings() {
                 ['minimalist', 'Minimalist (grayscale + Inter)'],
                 ['boxed', 'Boxed grid (ruled boxes, like a quotation pad)'],
                 ['tally', 'Tally style (order boxes, HSN tax summary, declaration)'],
+                ['marg', 'MARG style (retail bill: shop on top, item grid, BILL AMOUNT)'],
               ]}
               hint="Changes the header block and table styling of the A4/A5 PDF. Thermal receipts use their own compact template." />
           </SettingGroup>

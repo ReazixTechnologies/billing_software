@@ -221,6 +221,7 @@ const PDF_STYLES = [
   { id: 'minimal', label: 'Minimal', desc: 'Simple, borderless layout' },
   { id: 'boxed', label: 'Boxed grid', desc: 'Every section in ruled boxes, item table filled to a fixed height' },
   { id: 'tally', label: 'Tally style', desc: 'The Tally layout: order and dispatch boxes, HSN tax summary, declaration' },
+  { id: 'marg', label: 'MARG style', desc: 'The MARG retail bill: shop name and address on top, item grid with GST%, BILL AMOUNT' },
 ];
 
 // v1.10.7 — audit H14. Extracted from the inline `items.map(...)` block
@@ -710,6 +711,9 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
   const [saleEntry, setSaleEntry] = useState(() => {
     try { return localStorage.getItem('reazix_billingScreen') !== 'standard'; } catch { return true; }
   });
+  // Sale Entry keeps the rest of the bill (type, payment, terms...) folded
+  // away so the grid and the totals fit on one screen, as in MARG.
+  const [seMore, setSeMore] = useState(false);
   const switchScreen = (on) => {
     setSaleEntry(on);
     try { localStorage.setItem('reazix_billingScreen', on ? 'sale-entry' : 'standard'); } catch { /* sandboxed */ }
@@ -952,6 +956,17 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
   // why); Download and Print still work. Duplicate it to make a new one.
   const [readOnlyDoc] = useState(() => !!editingBill && !editingBill._isDuplicate && !editingBill._convertToType
     && (editingBill.status === 'cancelled' || !!editingBill.convertedTo));
+  // v1.0.10 - billing on the MARG-style screen prints the MARG-style bill,
+  // new bills and bills opened to edit alike, unless a design was picked by
+  // hand under Customize (pdfStyleChosen). Back on the standard screen an
+  // automatic MARG style goes back to Classic.
+  useEffect(() => {
+    if (readOnlyDoc || invoiceOptions.pdfStyleChosen) return;
+    // Runs once per change of screen or design; the second pass is a no-op.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (saleEntry && invoiceOptions.pdfStyle !== 'marg') setInvoiceOptions((prev) => ({ ...prev, pdfStyle: 'marg' }));
+    else if (!saleEntry && invoiceOptions.pdfStyle === 'marg') setInvoiceOptions((prev) => ({ ...prev, pdfStyle: 'classic' }));
+  }, [saleEntry, readOnlyDoc, invoiceOptions.pdfStyle, invoiceOptions.pdfStyleChosen]);
   // v1.10.83 (#111) - the IRN the portal gave this invoice. A duplicate or a
   // conversion is a new document and starts without one.
   const [einvoice, setEinvoice] = useState(() => (editingBill && !editingBill._isDuplicate ? editingBill.einvoice || null : null));
@@ -4120,7 +4135,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
                 {PDF_STYLES.map(s => (
                   <button key={s.id} type="button"
                     className={`type-chip ${(invoiceOptions.pdfStyle || 'classic') === s.id ? 'type-chip-active' : ''}`}
-                    onClick={() => setInvoiceOptions(prev => ({ ...prev, pdfStyle: s.id }))}
+                    onClick={() => setInvoiceOptions(prev => ({ ...prev, pdfStyle: s.id, pdfStyleChosen: true }))}
                     title={s.desc}>{s.label}</button>
                 ))}
               </div>
@@ -4403,7 +4418,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
           profile={profile} bills={allBillsForCredit} saved={showEinvoice.saved}
           onSaveIrn={saveEinvoice} onClose={() => setShowEinvoice(false)} />
       )}
-      <div className="generator-toolbar">
+      <div className={`generator-toolbar${saleEntry ? ' se-toolbar' : ''}`}>
         <div className="flex gap-2 items-center">
           <button className="btn btn-secondary" onClick={handleBack}><ArrowLeft size={18} /> Back</button>
           {/* The form is kept while you visit other screens; this starts a blank one. */}
@@ -4452,6 +4467,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
               // it saveable" path. Client name first (most common
               // missing field), then the first line item description.
               if (!client?.name?.trim()) {
+                if (saleEntry) { document.querySelector('[data-sale-entry] [aria-label="Party name"]')?.focus(); return; }
                 clientNameRef.current?.focus();
                 clientNameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 return;
@@ -4549,6 +4565,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
             onClick={() => {
               const open = !showOptions;
               setShowOptions(open);
+              if (open && saleEntry) setSeMore(true);
               // v1.10.83 - the panel is in the Invoice Type card at the top;
               // from further down the page it opened out of sight ("it does
               // nothing"), so take the user to it.
@@ -4566,7 +4583,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
       </div>
 
       <div className={`split-view ${previewCollapsed ? 'split-view-focus' : ''}`}>
-        <div className="editor-pane">
+        <div className={`editor-pane${saleEntry && !seMore ? ' se-compact' : ''}`}>
           {/* v1.10.67 (#66 item 6) — the "Billing From (Business Profile)"
               card was removed. The company picker at the top of the sidebar
               already sets which business an invoice belongs to; a second
@@ -4598,14 +4615,26 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
               onPickProduct={selectProduct}
               onScan={(code, rowId) => addByBarcode(code, rowId)}
               onRemoveItem={removeItem}
-              onDoneItems={jumpPastItems}
+              onDoneItems={() => { setSeMore(true); setTimeout(jumpPastItems, 60); return true; }}
               totals={totals}
               onSave={handleSaleEntrySave}
               onSavePrint={directPrint}
               saving={saving}
+              shop={profile}
+              moreOpen={seMore}
+              onMore={() => {
+                const open = !seMore;
+                setSeMore(open);
+                if (open) setTimeout(() => document.querySelector('.se-more-bar')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+              }}
             />
           )}
-          {saleEntry && <h3 className="section-title" style={{ margin: '0 0 0.75rem' }}>More details <span style={{ fontWeight: 400, fontSize: '0.8rem', color: 'var(--text-muted)' }}>(optional: type of bill, party's state and address, payment, terms)</span></h3>}
+          {saleEntry && (
+            <button type="button" className="se-more-bar" aria-expanded={seMore} onClick={() => setSeMore((v) => !v)}>
+              <span>{seMore ? '▾' : '▸'} More details</span>
+              <span className="se-more-hint">type of bill, party&apos;s state and address, payment, terms</span>
+            </button>
+          )}
 
           {!invoiceTypeBesidePreview && invoiceTypeCard}
 

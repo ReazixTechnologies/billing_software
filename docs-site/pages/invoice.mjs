@@ -702,6 +702,7 @@ export default [
   <tr><td>Minimal</td><td>Simple, with no borders.</td></tr>
   <tr><td>Boxed grid</td><td>Every section in ruled boxes: your name large at the top, seller and document details side by side, Billing To and Shipping To, a Work Details line, and an item table filled with empty rows to a fixed height, like a printed quotation pad.</td></tr>
   <tr><td>Tally style</td><td>The Tally layout: reference and dispatch boxes beside your details, state names with their codes, taxes inside the item table, amount in words with E. &amp; O.E, an HSN/SAC tax summary, tax amount in words, your PAN, a declaration, and a "Customer's Seal and Signature" box.</td></tr>
+  <tr><td>MARG style</td><td>The retail bill shops know from MARG: your logo, shop name, address, phone and GSTIN in a strip at the top (each only if you filled it in under Settings), the party and the bill number side by side, a ruled item grid with Sn, Product, HSN, Qty, Unit, Rate, Disc, GST% and Amount, the item and quantity count, and a totals box ending in <b>BILL AMOUNT</b>. Bills made on the MARG-style screen (Sale Entry) print this way by themselves, including a bill you open again to edit; pick another design here and your bills use that one from then on.</td></tr>
 </table>
 <figure class="pair">
   <img src="assets/img/design-tally.png" alt="A tax invoice in Tally style" loading="lazy">

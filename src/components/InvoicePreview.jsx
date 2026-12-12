@@ -1031,7 +1031,7 @@ const InvoicePreview = React.forwardRef(({ profile: profileProp, client, details
 
   // v1.10.73 - Boxed grid / Tally style get everything already worked out
   // above, so their numbers are the same as every other design's.
-  const isGrid = pdfStyle === 'boxed' || pdfStyle === 'tally';
+  const isGrid = pdfStyle === 'boxed' || pdfStyle === 'tally' || pdfStyle === 'marg';
   const sanitizedTerms = customTerms ? splitNumberedTerms(DOMPurify.sanitize(customTerms)) : '';
   const sanitizedNotes = customNotes ? splitNumberedTerms(DOMPurify.sanitize(customNotes)) : '';
   const taxedRates = [...new Set(items.map((it) => lineCalc(it)).filter((l) => l.tax > 0).map((l) => l.rate))];

@@ -12,7 +12,7 @@
 // (arrows to choose, Enter to pick). Enter on an empty Product line goes to
 // Save. F2 goes to the party. Ctrl+Delete removes the line. Up/Down move
 // between lines.
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { X, UserPlus } from 'lucide-react';
 import { calculateLineItemTax } from '../utils';
 import { cleanBarcode, findByBarcode, isBlankLine, productBarcodes } from '../utils/products';
@@ -35,9 +35,44 @@ export default function SaleEntry({
   client, onClientChange, clientMatches = [], onPickClient, onNewClient,
   items, products = [], taxInclusive, showGST,
   onItemChange, onPickProduct, onScan, onRemoveItem, onDoneItems,
-  totals, onSave, onSavePrint, saving,
+  totals, onSave, onSavePrint, saving, shop, onMore, moreOpen,
 }) {
   const rootRef = useRef(null);
+  const wrapRef = useRef(null);
+  // On a desktop the screen fits the window, as MARG does: the grid takes
+  // the room left and the totals and Save stay in sight at 100% zoom. On a
+  // phone or a very short window it flows with the page instead.
+  const [fitH, setFitH] = useState(null);
+  const [fitRows, setFitRows] = useState(null);
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = rootRef.current;
+      if (!el) return;
+      if (window.innerWidth < 900 || window.innerHeight < 560) { setFitH(null); setFitRows(null); return; }
+      // The box that scrolls (the invoice's editor pane, or the page) ends
+      // where the room ends; the screen fills it from its own top.
+      const sc = el.closest('.editor-pane') || el.closest('.main-content');
+      const bottom = sc ? sc.getBoundingClientRect().bottom : window.innerHeight;
+      const top = el.getBoundingClientRect().top + (sc ? sc.scrollTop : 0);
+      setFitH(Math.max(420, Math.floor(bottom - top - 10)));
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!fitH || !wrap || typeof ResizeObserver === 'undefined') return undefined;
+    const count = () => {
+      const head = wrap.querySelector('thead')?.offsetHeight || 0;
+      const row = wrap.querySelector('tbody tr')?.offsetHeight || 35;
+      setFitRows(Math.max(1, Math.floor((wrap.clientHeight - head) / row)));
+    };
+    count();
+    const ro = new ResizeObserver(count);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [fitH]);
   const saveRef = useRef(null);
   const partyRef = useRef(null);
   const [activeId, setActiveId] = useState(null);
@@ -143,7 +178,7 @@ export default function SaleEntry({
   const oneRate = rates.length === 1 ? rates[0] : null;
   const qtyTotal = filled.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
   const discount = (Number(totals?.totalDiscount) || 0) + (Number(totals?.invoiceDiscountAmount) || 0);
-  const pad = Math.max(0, MIN_ROWS - lines.length);
+  const pad = Math.max(0, (fitRows ?? MIN_ROWS) - lines.length);
 
   const partyHits = partyList.open && String(client?.name || '').trim() ? clientMatches.slice(0, 8) : [];
   const onPartyKey = (e) => {
@@ -172,9 +207,18 @@ export default function SaleEntry({
   };
 
   return (
-    <div className="se-root" ref={rootRef} data-enter-native="" data-sale-entry="">
+    <div className={`se-root${fitH ? ' se-fit' : ''}`} ref={rootRef} data-enter-native="" data-sale-entry=""
+      style={fitH ? { height: fitH } : undefined}>
       <div className="se-titlebar">
-        <span>{title}</span>
+        <span className="se-title">
+          <span>{title}</span>
+          {shop?.businessName && (
+            <span className="se-shop" data-se-shop="">
+              <b>{shop.businessName}</b>
+              {[shop.address, shop.city].filter(Boolean).join(', ') ? <span>{[shop.address, shop.city].filter(Boolean).join(', ')}</span> : null}
+            </span>
+          )}
+        </span>
         <Clock />
       </div>
 
@@ -217,7 +261,7 @@ export default function SaleEntry({
           <input type="text" className="se-input" value={client?.address || ''} disabled={readOnly} aria-label="Party address" onChange={(e) => onClientChange({ address: e.target.value })} /></div>
       </div>
 
-      <div className="se-grid-wrap">
+      <div className="se-grid-wrap" ref={wrapRef}>
         <table className="se-grid">
           <thead>
             <tr>
@@ -332,6 +376,10 @@ export default function SaleEntry({
         <span><b>Enter</b> next</span><span><b>F2</b> party</span><span><b>Ctrl+Del</b> remove line</span>
         <span><b>Ctrl+S</b> save</span><span><b>F11</b> print</span><span><b>Shift+Enter</b> payment</span>
         <span className="se-actions">
+          {onMore && (
+            <button type="button" className="btn btn-secondary" aria-expanded={!!moreOpen} onClick={onMore}
+              title="Type of bill, party's state and address, payment, terms">{moreOpen ? 'Hide details' : 'More details'}</button>
+          )}
           <button type="button" ref={saveRef} className="btn btn-primary" onClick={onSave} disabled={saving || readOnly}>{saving ? 'Saving…' : 'Save'}</button>
           <button type="button" className="btn btn-secondary" onClick={onSavePrint} disabled={saving}>Save & Print</button>
         </span>

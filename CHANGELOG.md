@@ -4,6 +4,39 @@ All notable changes to **Reazix Billing Software** are listed here.
 
 ---
 
+## [1.0.10] - 2026-12-12
+
+**Sale Entry fits one screen, and bills print in MARG style.**
+
+### How to update
+
+**Current version:** 1.0.9  →  **New version:** 1.0.10
+
+Click **Update** in the app's menu. Your invoices and settings are kept.
+This is the first update that downloads only the small package (about
+2 MB), so it takes seconds.
+
+### Better
+- **Sale Entry fits the window** at 100% zoom, as MARG does: the grid
+  takes the room that is left, and Bill Value, the totals and Save stay
+  in sight. Long bills scroll inside the grid.
+- **More details are folded away.** Type of bill, the party's state and
+  address, payment and terms open with **More details** (in the bar at
+  the bottom), Shift+Enter or Customize.
+- **Your shop's name and address** show in the Sale Entry title bar.
+- A slimmer toolbar on the Sale Entry screen.
+
+### New
+- **MARG style print:** your logo, shop name, address, phone and GSTIN at
+  the top (each only if filled in under Settings), the party and the bill
+  number side by side, a ruled item grid with GST% and Amount, and a
+  totals box ending in BILL AMOUNT.
+- Bills made on the Sale Entry screen print in MARG style by themselves,
+  also when you open a saved bill again to edit and print it. Pick another
+  design under Customize → PDF Style and your bills keep that one.
+
+---
+
 ## [1.0.9] - 2026-12-12
 
 **Faster updates.**

@@ -1740,7 +1740,19 @@ try {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json().catch(() => null), { url, body });
     await postJ('/api/products', { id: 'smoketest-se1', name: 'Smoke SE Shirt', barcode: 'SE418', barcodes: ['SE3955'], sellingPrice: 1050, rate: 1050, taxPercent: 5, unit: 'PCS', stock: 5 });
     await postJ('/api/products', { id: 'smoketest-se2', name: 'Smoke SE Jeans', barcode: 'SE405', sellingPrice: 1650, rate: 1650, taxPercent: 5, unit: 'PCS', stock: 5 });
+    // Earlier tests pick designs by hand (Tally, Boxed...); a shop that never
+    // did gets the MARG print on this screen, so start from that.
+    const dispOpts = (await getJ('/api/meta/invoiceDisplayOptions'))?.value;
+    if (dispOpts && dispOpts.pdfStyleChosen) {
+      const { pdfStyleChosen: _c, ...rest } = dispOpts;
+      await postJ('/api/meta/invoiceDisplayOptions', { value: { ...rest, pdfStyle: 'classic' } });
+    }
     await page.evaluate(() => {
+      try {
+        const o = JSON.parse(localStorage.getItem('reazix_invoiceOptions') || '{}');
+        delete o.pdfStyleChosen; o.pdfStyle = 'classic';
+        localStorage.setItem('reazix_invoiceOptions', JSON.stringify(o));
+      } catch { /* storage blocked */ }
       localStorage.setItem('reazix_billingScreen', 'sale-entry');
       sessionStorage.removeItem('gst_editingBill'); sessionStorage.removeItem('gst_invoiceDraft'); sessionStorage.setItem('gst_currentView', 'new');
     });
@@ -1789,6 +1801,33 @@ try {
         && its[1].productId === 'smoketest-se2' && Number(its[1].quantity) === 2 && its[1].discountType === 'percent' && Number(its[1].discount) === 10
         && fmt(saved[0].totalAmount) === shownTotal && nextGrid.length === 1 && nextGrid[0] === '',
       JSON.stringify({ n: saved.length, items: its.map((i) => [i.name, i.quantity, i.rate, i.discount, i.discountType]), total: saved[0]?.totalAmount, shownTotal, nextGrid }));
+
+    // 1.0.10: one screen as in MARG (Save in sight, the rest folded), and the bill prints MARG style.
+    const fit = await page.evaluate(() => {
+      const save = document.querySelector('.se-actions .btn-primary')?.getBoundingClientRect();
+      const pane = document.querySelector('.editor-pane')?.getBoundingClientRect();
+      const shown = [...document.querySelectorAll('.editor-pane > .glass-panel')].filter((e) => e.offsetParent !== null).length;
+      return { wide: window.innerWidth >= 900 && window.innerHeight >= 560, saveBottom: save && Math.round(save.bottom), paneBottom: pane && Math.round(pane.bottom), shown };
+    });
+    await page.locator('[data-sale-entry]').getByRole('button', { name: 'More details' }).click();
+    await sleep(400);
+    const shownAfter = await page.evaluate(() => [...document.querySelectorAll('.editor-pane > .glass-panel')].filter((e) => e.offsetParent !== null).length);
+    await page.locator('[data-sale-entry]').getByRole('button', { name: 'Hide details' }).click();
+    check('1.0.10 Sale Entry fits the window: Save in sight, the other cards folded until More details',
+      (!fit.wide || fit.saveBottom <= fit.paneBottom) && fit.shown === 0 && shownAfter > 0,
+      JSON.stringify({ ...fit, shownAfter }));
+    const shopName = await page.locator('[data-se-shop] b').innerText().catch(() => '');
+    await page.getByRole('button', { name: 'Show Preview' }).click();
+    await sleep(1200);
+    const pv = await page.evaluate(() => {
+      const el = document.getElementById('invoice-preview');
+      return { cls: el?.className || '', text: el?.innerText || '' };
+    });
+    await page.getByRole('button', { name: 'Hide Preview' }).click();
+    check('1.0.10 a bill from Sale Entry is saved and printed in the MARG style, with the shop on top',
+      saved[0]?.data?.invoiceOptions?.pdfStyle === 'marg' && /template-marg/.test(pv.cls)
+        && /BILL AMOUNT/.test(pv.text) && (!shopName || pv.text.includes(shopName)),
+      JSON.stringify({ savedStyle: saved[0]?.data?.invoiceOptions?.pdfStyle, cls: pv.cls, shopName, hasBillAmount: /BILL AMOUNT/.test(pv.text) }));
     await page.evaluate(() => localStorage.setItem('reazix_billingScreen', 'standard'));
   }
 

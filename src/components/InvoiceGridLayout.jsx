@@ -549,6 +549,180 @@ function BoxedLayout({ ctx }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// MARG STYLE (v1.0.10) - the retail bill shops know from MARG: the shop's
+// logo, name and address on top (each one only if the shop filled it in),
+// party and bill number side by side, a ruled item grid with GST% and the
+// line amount, and a totals box ending in BILL AMOUNT. Same numbers as the
+// Sale Entry screen.
+// ---------------------------------------------------------------------------
+const MARG_MIN_ROWS = 10;
+function MargLayout({ ctx }) {
+  const { details, client, items, totals, fmt, lineCalc, t, invoiceTitle, profile, sellerCC } = ctx;
+  const lines = items.map((item) => ({ item, l: lineCalc(item) }));
+  const qtyTotal = roundQty(lines.reduce((s, { item }) => s + (Number(item.quantity) || 0), 0));
+  const discountTotal = lines.reduce((s, { l }) => s + l.discount, 0);
+  const taxableTotal = lines.reduce((s, { l }) => s + l.taxable, 0);
+  const rows = taxRows(ctx).filter(([k]) => !/discount on total/i.test(k) && !/round off/i.test(k));
+  const unitCol = t.itemQty && t.itemUnit;
+  const colCount = 3 + (t.hsn ? 1 : 0) + (t.itemQty ? 1 : 0) + (unitCol ? 1 : 0) + (t.rate ? 1 : 0)
+    + (ctx.hasAnyDiscount ? 1 : 0) + (ctx.showGST ? 1 : 0);
+  const filler = Math.max(0, MARG_MIN_ROWS - items.length);
+  const discText = (item, l) => {
+    if (!(l.discount > 0)) return '';
+    return item.discountType === 'percent' && Number(item.discount) ? `${Number(item.discount)}%` : num(l.discount);
+  };
+  const shopLine2 = t.businessAddress ? [profile?.address, [profile?.city, profile?.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', ') : '';
+  const shopContact = [
+    t.businessPhone && profile?.phone ? `Ph: ${profile.phone}` : '',
+    t.businessEmail && profile?.email ? profile.email : '',
+  ].filter(Boolean).join('  |  ');
+  const hasLogo = t.logo && profile?.logo;
+  const hasShop = hasLogo || t.businessName || shopLine2 || shopContact || (t.gstin && profile?.gstin);
+  const partyLines = [
+    t.clientAddress && [client?.address, [client?.city, client?.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', '),
+    t.clientPhone && client?.phone && `Mob: ${client.phone}`,
+    t.gstin && client?.gstin && `${sellerCC.taxIdLabel || 'GSTIN'}: ${client.gstin}`,
+    t.state && client?.state && `State: ${stateWithCode(client.state)}`,
+  ].filter(Boolean);
+  const meta = [
+    t.invoiceNumber && ['Bill No.', details?.invoiceNumber],
+    t.invoiceDate && ['Date', ctx.shortDate(details?.invoiceDate)],
+    t.dueDate && details?.dueDate && ['Due', ctx.shortDate(details.dueDate)],
+    t.placeOfSupply && ctx.placeOfSupply && ['Place of Supply', ctx.placeOfSupply],
+    details?.originalInvoiceRef && ['Against', details.originalInvoiceRef],
+    ...filledOrderDetails(details).map((f) => [f.label, f.value]),
+  ].filter(Boolean);
+  const sumRow = (k, v, strong) => (
+    <tr key={k} style={strong ? { fontWeight: 800, fontSize: '1.15em' } : undefined}>
+      <td style={{ padding: '2px 6px' }}>{k}</td>
+      <td style={{ padding: '2px 6px', ...right }}>{typeof v === 'string' ? v : (v < 0 ? `-${num(-v)}` : num(v))}</td>
+    </tr>
+  );
+
+  return (
+    <div className="grid-inv grid-inv-marg" style={{ padding: '6mm 7mm', color: '#111827', fontSize: '0.8rem', lineHeight: 1.35 }}>
+      <div style={{ border: B }}>
+        {hasShop && (
+          <div {...blockProps} data-marg-shop="" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '6px 8px', borderBottom: B }}>
+            {hasLogo && <img src={profile.logo} alt="Logo" style={{ maxHeight: `${Math.min(Number(profile.logoHeight) || 48, 64)}px`, maxWidth: 120, objectFit: 'contain' }} />}
+            <div style={{ flex: 1, minWidth: 0, textAlign: hasLogo ? 'left' : 'center' }}>
+              {t.businessName && <div style={{ fontSize: '1.45rem', fontWeight: 800, letterSpacing: '0.02em' }}>{profile?.businessName || 'Your Business'}</div>}
+              {shopLine2 && <div>{shopLine2}</div>}
+              {shopContact && <div>{shopContact}</div>}
+            </div>
+            {((t.gstin && profile?.gstin) || (t.state && profile?.state)) && (
+              <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                {t.gstin && profile?.gstin && <div>{sellerCC.taxIdLabel || 'GSTIN'}: <strong>{profile.gstin}</strong></div>}
+                {t.state && profile?.state && <div>{stateWithCode(profile.state)}</div>}
+              </div>
+            )}
+          </div>
+        )}
+        <div {...blockProps} style={{ textAlign: 'center', fontWeight: 800, letterSpacing: '0.12em', padding: '3px 6px', borderBottom: B, background: '#f3f4f6' }}>
+          {String(invoiceTitle || 'TAX INVOICE').toUpperCase()}
+        </div>
+        <div {...blockProps} style={{ display: 'grid', gridTemplateColumns: '1fr auto', borderBottom: B }}>
+          <div style={{ padding: '4px 8px', borderRight: B, minWidth: 0 }}>
+            <div><span style={label}>Party : </span><strong style={{ fontSize: '1.05em' }}>{client?.name || 'Cash'}</strong></div>
+            {partyLines.map((s) => <div key={s}>{s}</div>)}
+          </div>
+          <table style={{ borderCollapse: 'collapse', alignSelf: 'start', minWidth: 210 }}>
+            <tbody>
+              {meta.map(([k, v]) => (
+                <tr key={k}><td style={{ padding: '2px 8px', ...label, whiteSpace: 'nowrap' }}>{k}</td><td style={{ padding: '2px 8px' }}>: {k === 'Bill No.' ? <strong>{v}</strong> : v}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <table className="inv-table grid-items" style={{ width: '100%', borderCollapse: 'collapse', margin: 0 }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, borderLeft: 'none', width: 28 }}>Sn</th>
+              <th style={{ ...th, textAlign: 'left' }}>PRODUCT</th>
+              {t.hsn && <th style={th}>HSN</th>}
+              {t.itemQty && <th style={th}>QTY</th>}
+              {unitCol && <th style={th}>UNIT</th>}
+              {t.rate && <th style={th}>RATE</th>}
+              {ctx.hasAnyDiscount && <th style={th}>DISC</th>}
+              {ctx.showGST && <th style={th}>GST%</th>}
+              <th style={{ ...th, borderRight: 'none' }}>AMOUNT</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map(({ item, l }, i) => (
+              <tr key={item.id || i} data-preview-item="" {...blockProps}>
+                <td style={{ ...vc, ...center, borderLeft: 'none' }}>{i + 1}</td>
+                <td style={vc}>
+                  {item.name || '-'}
+                  {item.description && <div style={{ ...small, whiteSpace: 'pre-wrap' }}>{item.description}</div>}
+                </td>
+                {t.hsn && <td style={{ ...vc, ...center }}>{item.hsn || ''}</td>}
+                {t.itemQty && <td style={{ ...vc, ...right }}>{item.quantity}</td>}
+                {unitCol && <td style={{ ...vc, ...center }}>{item.unit || ''}</td>}
+                {t.rate && <td style={{ ...vc, ...right }}>{num(item.rate)}</td>}
+                {ctx.hasAnyDiscount && <td style={{ ...vc, ...right }}>{discText(item, l)}</td>}
+                {ctx.showGST && <td style={{ ...vc, ...right }}>{l.rate ? `${l.rate}%` : ''}</td>}
+                <td style={{ ...vc, ...right, borderRight: 'none' }}>{num(l.taxable + l.tax)}</td>
+              </tr>
+            ))}
+            {Array.from({ length: filler }, (_, i) => (
+              <tr key={`fill-${i}`} data-pdf-spacer="row">
+                {Array.from({ length: colCount }, (__, c) => (
+                  <td key={c} style={{ ...vc, height: 20, ...(c === 0 ? { borderLeft: 'none' } : {}), ...(c === colCount - 1 ? { borderRight: 'none' } : {}) }} />
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div {...blockProps} data-marg-totals="" style={{ display: 'grid', gridTemplateColumns: '1fr auto', borderTop: B, borderBottom: B }}>
+          <div style={{ padding: '4px 8px', borderRight: B, minWidth: 0 }}>
+            <div><span style={label}>Items :</span> {items.length}<span style={{ marginLeft: 18 }}><span style={label}>Qty :</span> {qtyTotal}</span>
+              {discountTotal > 0 && <span style={{ marginLeft: 18 }}><span style={label}>You saved :</span> {num(discountTotal)}</span>}
+            </div>
+            {ctx.showAmountWords && <div style={{ marginTop: 3 }}><span style={label}>Rs. in words :</span> {ctx.words(totals.total)}</div>}
+            <BankLines ctx={ctx} />
+            <UpiQr ctx={ctx} />
+          </div>
+          <table style={{ borderCollapse: 'collapse', minWidth: 230, alignSelf: 'start' }}>
+            <tbody>
+              {ctx.showGST && sumRow('Taxable Value', taxableTotal)}
+              {!ctx.showGST && sumRow('Amount', taxableTotal)}
+              {rows.map(([k, v]) => sumRow(k, v))}
+              {totals.invoiceDiscountAmount > 0 && sumRow('Less : Discount', -totals.invoiceDiscountAmount)}
+              {totals.roundOff ? sumRow('Round Off', totals.roundOff) : null}
+              <tr><td colSpan={2} style={{ borderTop: B, padding: 0 }} /></tr>
+              {sumRow(ctx.invoiceType === 'credit-note' ? 'CREDIT AMOUNT' : 'BILL AMOUNT', fmt(totals.total), true)}
+              {totals.tdsAmount > 0 && sumRow('Net Receivable', fmt(totals.netReceivable))}
+            </tbody>
+          </table>
+        </div>
+        {ctx.showHsnSummary && <div style={{ margin: '0 -1px' }}><HsnSummaryTable ctx={ctx} /></div>}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8, padding: '4px 8px' }}>
+          <div>
+            {ctx.notices}
+            <RichBlock title="Terms & Conditions:" html={ctx.termsHtml} className={ctx.termsClassMod} />
+            <RichBlock title="Notes:" html={ctx.notesHtml} className={ctx.termsClassMod} />
+            {ctx.showDeclaration && (
+              <div {...blockProps}><div style={label}>Declaration:</div><div style={small}>{ctx.declarationText}</div></div>
+            )}
+            {ctx.showCustomerSeal && (
+              <div {...blockProps} style={{ marginTop: 10, border: B, padding: '4px 6px', minHeight: 50, width: 190 }}>Customer&apos;s Signature</div>
+            )}
+          </div>
+          <div style={{ minWidth: 180 }}><Signature ctx={ctx} /></div>
+        </div>
+        {ctx.showSystemGeneratedNote && (
+          <div {...blockProps} style={{ textAlign: 'center', borderTop: B, padding: '2px 6px', ...small, fontStyle: 'italic' }}>
+            This is a computer generated bill.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function InvoiceGridLayout({ ctx }) {
+  if (ctx.style === 'marg') return <MargLayout ctx={ctx} />;
   return ctx.style === 'tally' ? <TallyLayout ctx={ctx} /> : <BoxedLayout ctx={ctx} />;
 }
