@@ -33,7 +33,9 @@ const DATA_DIR = path.join(__dirname, 'data');
 // something else can edit that file and we'll respect it forever.
 const DEFAULT_PORT = 47371;
 // Where new versions are announced: a JSON file shaped like a GitHub release.
-const UPDATES_URL = 'https://billing.reazix.com/updates/latest.json';
+// REAZIX_UPDATES_URL: for the release tests only (scripts/update-test.mjs).
+// Wherever it points, an update is installed only if Reazix signed it.
+const UPDATES_URL = process.env.REAZIX_UPDATES_URL || 'https://billing.reazix.com/updates/latest.json';
 const PORT_FILE = path.join(__dirname, 'data', 'port.txt');
 
 // Read the persisted port (if any) — written once on first successful start
@@ -1486,10 +1488,81 @@ app.get('/api/changelog', (req, res) => {
   });
 });
 
+// ---- 1.0.9: an update is downloaded and checked before anyone clicks -----
+// As soon as a check sees a newer version, the package the updater will want
+// (the small patch when it fits this copy, else the full one; see
+// build-release-zip.mjs) is downloaded quietly into _system/.update-cache and
+// kept only if its SHA-256 and its Reazix signature are right. The updater
+// (update-windows.ps1 / update-unix.sh) then finds it there and installs in
+// seconds, however slow the internet is. It still checks the signature itself.
+const UPDATE_CACHE = path.join(__dirname, '.update-cache');
+const UPDATE_DOWNLOADS = process.env.REAZIX_UPDATES_URL ? new URL('/', process.env.REAZIX_UPDATES_URL).href : 'https://billing.reazix.com/download/';
+const installedManifest = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'release-manifest.json'), 'utf8')); } catch { return null; }
+})();
+const prefetchState = { running: null, ready: null, kind: null, size: 0 };
+function updatePackageFor(rel) {
+  const p = rel?.patch;
+  const req = p?.requires;
+  if (p?.signature && installedManifest && req?.nodeModules && req?.tesseract
+    && req.nodeModules === installedManifest.nodeModules && req.tesseract === installedManifest.tesseract) {
+    return { kind: 'patch', asset: p };
+  }
+  const full = (rel?.assets || []).find((a) => /\.zip$/i.test(String(a?.name || '')));
+  return full?.signature ? { kind: 'full', asset: full } : null;
+}
+async function prefetchUpdate(rel) {
+  // Only an installed release (it has the manifest; a source checkout does
+  // not), and one download at a time.
+  if (!installedManifest || prefetchState.running) return;
+  const tag = String(rel?.tag_name || '');
+  if (!/^v\d+\.\d+\.\d+$/.test(tag)) return;
+  const pick = updatePackageFor(rel);
+  if (!pick) return;
+  const { kind, asset } = pick;
+  const url = String(asset.browser_download_url || '');
+  const sha = String(asset.sha256 || '').toLowerCase();
+  const size = Number(asset.size) || 0;
+  if (!url.startsWith(UPDATE_DOWNLOADS) || !/^[0-9a-f]{64}$/.test(sha) || !(size > 0 && size < 100 * 1048576)) return;
+  const file = path.join(UPDATE_CACHE, `${tag}-${kind}.zip`);
+  const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+  try {
+    if (fs.existsSync(file) && sha256(fs.readFileSync(file)) === sha) {
+      Object.assign(prefetchState, { ready: tag, kind, size });
+      return;
+    }
+  } catch { /* download it again */ }
+  prefetchState.running = tag;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 2 * 60 * 60 * 1000); // a very slow line: two hours at most
+  const part = `${file}.part`;
+  try {
+    fs.mkdirSync(UPDATE_CACHE, { recursive: true });
+    for (const f of fs.readdirSync(UPDATE_CACHE)) fs.rmSync(path.join(UPDATE_CACHE, f), { force: true, recursive: true });
+    const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'ReazixBilling-update-prefetch' } });
+    if (!res.ok) throw new Error(`download answered ${res.status}`);
+    if (Number(res.headers.get('content-length') || size) !== size) throw new Error('unexpected size');
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length !== size || sha256(buf) !== sha) throw new Error('the download does not match the release');
+    const signed = crypto.verify(null, Buffer.from(`RZXUPD1|${tag}|${sha}`), LICENSE_PUBLIC_KEY, Buffer.from(String(asset.signature), 'base64'));
+    if (!signed) throw new Error('not signed by Reazix');
+    fs.writeFileSync(part, buf);
+    fs.renameSync(part, file);
+    Object.assign(prefetchState, { ready: tag, kind, size });
+  } catch (e) {
+    try { fs.rmSync(part, { force: true }); } catch { /* nothing to remove */ }
+    console.warn(`[update] background download of ${tag} stopped: ${e.message}`);
+  } finally {
+    clearTimeout(timer);
+    prefetchState.running = null;
+  }
+}
+
 app.get('/api/check-update', async (req, res) => {
   // v1.10.83 - Offline mode (Settings → Privacy & internet): no automatic
   // check. ?now=1 is the Check for Updates button, which the user clicked.
-  if (readJSON(LOCAL_PREFS_PATH, {}).gst_offlineMode === '1' && req.query.now !== '1') {
+  const offlineMode = readJSON(LOCAL_PREFS_PATH, {}).gst_offlineMode === '1';
+  if (offlineMode && req.query.now !== '1') {
     res.json({ current: pkg.version, updateAvailable: false, offlineMode: true });
     return;
   }
@@ -1510,8 +1583,9 @@ app.get('/api/check-update', async (req, res) => {
     let releaseUrl = null;
     let releasePublishedAt = null;
     let releaseTag = null;
+    let rel = null;
     if (relRes && relRes.ok) {
-      const rel = await relRes.json();
+      rel = await relRes.json();
       releaseNotes = rel.body || null;
       releaseUrl = rel.html_url || null;
       releasePublishedAt = rel.published_at || null;
@@ -1522,6 +1596,9 @@ app.get('/api/check-update', async (req, res) => {
     const latest = /^v?\d+\.\d+\.\d+$/.test(releaseTag || '') ? releaseTag.replace(/^v/, '') : null;
     if (!latest) throw new Error('Update check failed');
     const updateAvailable = compareSemver(latest, pkg.version) > 0;
+    // Not awaited: the answer goes back now, the download carries on.
+    if (updateAvailable && !offlineMode) prefetchUpdate(rel);
+    const pack = updateAvailable ? updatePackageFor(rel) : null;
 
     res.json({
       current: pkg.version,
@@ -1531,6 +1608,9 @@ app.get('/api/check-update', async (req, res) => {
       releaseUrl,
       releasePublishedAt,
       releaseTag,
+      // 1.0.9: ready = downloaded and checked, so Update takes seconds.
+      updateReady: !!updateAvailable && prefetchState.ready === releaseTag,
+      updateSize: pack ? Number(pack.asset.size) || 0 : 0,
     });
   } catch {
     res.json({ current: pkg.version, latest: null, updateAvailable: false, error: 'Could not check for updates' });
@@ -1588,9 +1668,20 @@ const CONTROL_ACTIONS = ['update', 'backup', 'restore', 'move', 'stop'];
 // guides tell people to use it.
 const controlActions = () => Object.fromEntries(CONTROL_ACTIONS.map(a => [a, a === 'stop' && !isWindows ? true : !!pickScript(a)]));
 
+// One run of each script at a time. Clicking Update again while an update is
+// still downloading used to start a second updater: both backed up, both
+// downloaded (each slowing the other), and both would have replaced the app's
+// files at the end.
+const runningScripts = new Set();
 function runControlScript(scriptPath) {
   return new Promise((resolve) => {
     if (!scriptPath) { resolve({ ok: false, error: 'Not available here: the script for this action is not in the app folder. Download the latest ZIP to get it.' }); return; }
+    if (runningScripts.has(scriptPath)) {
+      resolve({ ok: false, busy: true, error: 'This is already running. Wait for it to finish: on a slow internet connection an update can take several minutes.' });
+      return;
+    }
+    runningScripts.add(scriptPath);
+    const done = (result) => { runningScripts.delete(scriptPath); resolve(result); };
     // v1.10.66 (#59) — update-unix.sh is plain POSIX sh, so it runs under `sh`
     // and therefore also where bash does not exist (Alpine / BusyBox NAS
     // images). The other Unix scripts use bash features and keep running under
@@ -1607,10 +1698,10 @@ function runControlScript(scriptPath) {
       const child = spawn(cmd, args, { detached: false, windowsHide: false, stdio: ['ignore', 'pipe', 'pipe'] });
       child.stdout?.on('data', d => { out += d.toString(); });
       child.stderr?.on('data', d => { err += d.toString(); });
-      child.on('error', e => resolve({ ok: false, error: e.message }));
-      child.on('exit', code => resolve({ ok: code === 0, exitCode: code, stdout: out.slice(-4000), stderr: err.slice(-2000) }));
+      child.on('error', e => done({ ok: false, error: e.message }));
+      child.on('exit', code => done({ ok: code === 0, exitCode: code, stdout: out.slice(-4000), stderr: err.slice(-2000) }));
     } catch (e) {
-      resolve({ ok: false, error: e.message });
+      done({ ok: false, error: e.message });
     }
   });
 }

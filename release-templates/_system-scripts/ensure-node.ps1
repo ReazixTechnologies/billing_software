@@ -20,6 +20,8 @@
 #   npm registry reachable -> say it is the connection or a proxy
 #   npm install failed     -> Show-InstallHelp works out which of the above
 
+# No progress bars: they make downloads in Windows PowerShell 5.1 many times slower.
+$ProgressPreference = 'SilentlyContinue'
 $MinNodeMajor = 18           # package.json "engines"
 $MinNpmMajor = 7             # first npm that understands --omit=dev
 $PortableNodeVersion = 'v20.19.0'

@@ -8,7 +8,7 @@
 
 import { execFileSync } from 'child_process';
 import { createHash, createPrivateKey, sign } from 'crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, copyFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -67,6 +67,40 @@ const zipSha = createHash('sha256').update(zipBytes).digest('hex');
 const signature = sign(null, Buffer.from(`RZXUPD1|v${version}|${zipSha}`), createPrivateKey(readFileSync(PRIVATE_KEY_PATH))).toString('base64');
 console.log(`  ✓ ZIP signed (sha256 ${zipSha.slice(0, 12)}…)`);
 
+// 1.0.9 - the small update (build-release-zip.mjs): only the app, without the
+// server packages and OCR files. Signed the same way; `requires` says which
+// installed copies it fits (the updater checks this again against the
+// manifest inside the signed ZIP). Older updaters read only `assets` and keep
+// using the full package.
+const patchZip = zip.replace(/\.zip$/i, '-patch.zip');
+const manifestFile = join(dirname(zip), 'release-manifest.json');
+const patchName = `Reazix-Billing-v${version}-patch.zip`;
+let patch = null;
+for (const f of readdirSync(join(OUT, 'download'))) {
+  if (/-patch\.zip$/i.test(f) && f !== patchName) rmSync(join(OUT, 'download', f), { force: true });
+}
+if (existsSync(patchZip) && existsSync(manifestFile)) {
+  const m = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  if (m.version !== version) {
+    console.error(`  x ${manifestFile} is for v${m.version}, not v${version}: run npm run release:zip again.`);
+    process.exit(1);
+  }
+  const bytes = readFileSync(patchZip);
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  copyFileSync(patchZip, join(OUT, 'download', patchName));
+  patch = {
+    name: patchName,
+    browser_download_url: `${SITE}/download/${patchName}`,
+    size: bytes.length,
+    sha256: sha,
+    signature: sign(null, Buffer.from(`RZXUPD1|v${version}|${sha}`), createPrivateKey(readFileSync(PRIVATE_KEY_PATH))).toString('base64'),
+    requires: { nodeModules: m.nodeModules, tesseract: m.tesseract },
+  };
+  console.log(`  ✓ download/${patchName} signed (${(bytes.length / 1048576).toFixed(2)} MB, for updates)`);
+} else {
+  console.log('  ! No patch ZIP: updates will download the full package.');
+}
+
 mkdirSync(join(OUT, 'updates'), { recursive: true });
 writeFileSync(join(OUT, 'updates', 'latest.json'), `${JSON.stringify({
   tag_name: `v${version}`,
@@ -79,6 +113,7 @@ writeFileSync(join(OUT, 'updates', 'latest.json'), `${JSON.stringify({
     browser_download_url: `${SITE}/download/Reazix-Billing-v${version}.zip`,
     size: zipBytes.length, sha256: zipSha, signature,
   }],
+  ...(patch ? { patch } : {}),
 }, null, 2)}\n`);
 console.log(`  ✓ updates/latest.json   v${version}`);
 

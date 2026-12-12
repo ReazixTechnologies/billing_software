@@ -311,6 +311,9 @@ function App() {
       setUpdating(false);
       setShowUpdateModal(false);
       toast('Update installed. Close the app and open it again to use the new version.', 'success', 15000);
+    } else if (result.busy) {
+      // Already updating (clicked twice, or from the Control Panel): not a failure.
+      toast(result.error, 'info', 10000);
     } else {
       setUpdating(false);
       toast(`Update failed — ${result.error}`, 'error', 10000);
@@ -1430,7 +1433,13 @@ function App() {
               </button>
             </div>
             <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.6rem', marginBottom: 0 }}>
-              <em>Update Now</em> backs up your data, then fetches the newest release. It takes about a minute — leave this window open, then reload the page when it finishes.
+              {/* 1.0.9: the server downloads and checks the update in the background (server.js prefetchUpdate). */}
+              {updateInfo.updateReady
+                ? <><strong style={{ color: 'var(--success, #15803d)' }}>Ready to install:</strong> already downloaded and checked, so <em>Update Now</em> takes a few seconds. </>
+                : updateInfo.updateSize > 0
+                  ? <>The update is {(updateInfo.updateSize / 1048576).toFixed(1)} MB; it is downloading in the background, and <em>Update Now</em> finishes it. </>
+                  : null}
+              <em>Update Now</em> backs up your data, installs the new version and restarts the app. Leave this window open until it finishes, and click Update Now only once.
             </p>
           </div>
         </div>

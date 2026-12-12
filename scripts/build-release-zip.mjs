@@ -29,7 +29,8 @@
 // This script will refuse to proceed if dist/ is missing so users
 // don't get a broken release.
 
-import { readdirSync, statSync, existsSync, mkdirSync, rmSync, copyFileSync, readFileSync, writeFileSync } from 'fs';
+import { readdirSync, statSync, existsSync, mkdirSync, rmSync, copyFileSync, readFileSync, writeFileSync, renameSync } from 'fs';
+import { createHash } from 'crypto';
 import { join, resolve, basename } from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
@@ -330,39 +331,99 @@ function assertNoDeadProtocolLinks() {
 }
 assertNoDeadProtocolLinks();
 
-// --- ZIP it up ---
-const zipName = `Reazix-Billing-v${version}.zip`;
-const zipPath = join(OUT_DIR, zipName);
-console.log(`  → Creating ${zipName}…`);
-assertUnixLineEndings([STAGING, SYSTEM]);
-try {
-  if (process.platform === 'win32') {
-    // v1.10.66 — Windows' built-in tar.exe (bsdtar, present since Windows 10
-    // 1803) instead of Compress-Archive. Windows PowerShell 5.1's
-    // Compress-Archive stores entry names with BACKSLASHES, which the ZIP
-    // specification forbids. Windows tolerates that; unzip on Linux and macOS
-    // warns, and BusyBox or Archive Utility create single files literally
-    // named "Reazix-Billing\_system\server.js". Every Linux / NAS install,
-    // and the new update-unix.sh, had to fight the package itself (#59).
-    const tarExe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
-    if (!existsSync(tarExe)) {
-      console.error(`  x ${tarExe} was not found. It ships with Windows 10 (1803) and later.`);
-      process.exit(1);
+// --- Release manifest: what this package's slow-changing parts are --------
+// 1.0.9 - an update used to download the whole 24 MB package every time,
+// although only about 2 MB (the app itself) changes from one version to the
+// next: the OCR files (dist/tesseract, ~15 MB zipped) and the server's
+// packages (node_modules, ~6 MB) almost never do. So each release also gets a
+// small "patch" package without them. release-manifest.json records a
+// fingerprint of both folders; the updater uses the patch only when the
+// installed copy's fingerprints match, and otherwise the full package. The
+// manifest travels inside the signed ZIP, so it cannot be faked.
+function folderHash(dir) {
+  if (!existsSync(dir)) return 'none';
+  const h = createHash('sha256');
+  const walk = (d, rel) => {
+    const entries = readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of entries) {
+      const p = join(d, e.name);
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { walk(p, r); continue; }
+      h.update(r); h.update('\0');
+      h.update(createHash('sha256').update(readFileSync(p)).digest());
     }
-    // Argument arrays, no shell: nothing in a path is ever interpreted.
-    execFileSync(tarExe, ['-a', '-c', '-f', zipPath, '-C', OUT_DIR, 'Reazix-Billing'], { stdio: 'inherit' });
-  } else {
-    // Use system zip if available (macOS + most Linux).
-    execFileSync('zip', ['-qr', zipName, 'Reazix-Billing'], { cwd: OUT_DIR, stdio: 'inherit' });
-  }
-} catch (e) {
-  console.error('  ❌ Zip step failed:', e.message);
-  process.exit(1);
+  };
+  walk(dir, '');
+  return h.digest('hex');
 }
-// Every platform: the scripts are stored without the executable bit, so the
-// ZIP made on a Mac or Linux has none either unless it is set here.
-markScriptsExecutable(zipPath);
-assertPortableZip(zipPath);
+const manifest = {
+  format: 1,
+  version,
+  nodeModules: folderHash(join(SYSTEM, 'node_modules')),
+  tesseract: folderHash(join(SYSTEM, 'dist', 'tesseract')),
+};
+const writeManifest = (kind) => writeFileSync(join(SYSTEM, 'release-manifest.json'), `${JSON.stringify({ ...manifest, kind }, null, 2)}\n`);
+writeManifest('full');
+// Beside the ZIPs too, for publish-site.mjs (the patch's "requires").
+writeFileSync(join(OUT_DIR, 'release-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+console.log(`  → Release manifest: packages ${manifest.nodeModules.slice(0, 10)}…, OCR ${manifest.tesseract.slice(0, 10)}…`);
+
+// --- ZIP it up ---
+function makeZip(name) {
+  const file = join(OUT_DIR, name);
+  console.log(`  → Creating ${name}…`);
+  try {
+    if (process.platform === 'win32') {
+      // v1.10.66 — Windows' built-in tar.exe (bsdtar, present since Windows 10
+      // 1803) instead of Compress-Archive. Windows PowerShell 5.1's
+      // Compress-Archive stores entry names with BACKSLASHES, which the ZIP
+      // specification forbids. Windows tolerates that; unzip on Linux and macOS
+      // warns, and BusyBox or Archive Utility create single files literally
+      // named "Reazix-Billing\_system\server.js". Every Linux / NAS install,
+      // and the new update-unix.sh, had to fight the package itself (#59).
+      const tarExe = join(process.env.SystemRoot || 'C:\Windows', 'System32', 'tar.exe');
+      if (!existsSync(tarExe)) {
+        console.error(`  x ${tarExe} was not found. It ships with Windows 10 (1803) and later.`);
+        process.exit(1);
+      }
+      // Argument arrays, no shell: nothing in a path is ever interpreted.
+      execFileSync(tarExe, ['-a', '-c', '-f', file, '-C', OUT_DIR, 'Reazix-Billing'], { stdio: 'inherit' });
+    } else {
+      // Use system zip if available (macOS + most Linux).
+      execFileSync('zip', ['-qr', name, 'Reazix-Billing'], { cwd: OUT_DIR, stdio: 'inherit' });
+    }
+  } catch (e) {
+    console.error('  ❌ Zip step failed:', e.message);
+    process.exit(1);
+  }
+  // Every platform: the scripts are stored without the executable bit, so the
+  // ZIP made on a Mac or Linux has none either unless it is set here.
+  markScriptsExecutable(file);
+  assertPortableZip(file);
+  return file;
+}
+const zipName = `Reazix-Billing-v${version}.zip`;
+assertUnixLineEndings([STAGING, SYSTEM]);
+const zipPath = makeZip(zipName);
+
+// The patch: the same package without node_modules and dist/tesseract. They
+// are parked beside the staging folder while it is zipped, then put back.
+const patchName = `Reazix-Billing-v${version}-patch.zip`;
+const PARKED = join(OUT_DIR, '.parked');
+rmSync(PARKED, { recursive: true, force: true });
+mkdirSync(PARKED, { recursive: true });
+const parked = [[join(SYSTEM, 'node_modules'), join(PARKED, 'node_modules')], [join(SYSTEM, 'dist', 'tesseract'), join(PARKED, 'tesseract')]];
+let patchPath;
+try {
+  for (const [from, to] of parked) if (existsSync(from)) renameSync(from, to);
+  writeManifest('patch');
+  patchPath = makeZip(patchName);
+} finally {
+  for (const [from, to] of parked) if (existsSync(to)) renameSync(to, from);
+  writeManifest('full');
+  rmSync(PARKED, { recursive: true, force: true });
+}
+console.log(`  → Patch for updates: ${(statSync(patchPath).size / 1024 / 1024).toFixed(2)} MB (the full package stays for new installs)`);
 
 /**
  * v1.10.82 (#120) - Windows has no "executable" bit, so tar.exe stores every

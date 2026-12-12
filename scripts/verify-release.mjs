@@ -47,7 +47,9 @@ const fail = (msg, detail = '') => {
 /** Locate the ZIP just built. */
 function findZip() {
   if (!existsSync(OUT_DIR)) fail('release-build/ does not exist — run `npm run release:zip` first.');
-  const zips = readdirSync(OUT_DIR).filter((f) => f.endsWith('.zip'));
+  // The full package, which new shops install. The patch ZIP leaves the
+  // packages out on purpose; update-test.mjs checks it.
+  const zips = readdirSync(OUT_DIR).filter((f) => f.endsWith('.zip') && !f.endsWith('-patch.zip'));
   if (zips.length === 0) fail('No ZIP found in release-build/.');
   // Newest wins, so repeated builds verify the current one.
   return zips

@@ -4,6 +4,35 @@ All notable changes to **Reazix Billing Software** are listed here.
 
 ---
 
+## [1.0.9] - 2026-12-12
+
+**Faster updates.**
+
+### How to update
+
+**Current version:** 1.0.8  →  **New version:** 1.0.9
+
+Click **Update** in the app's menu. Your invoices and settings are kept.
+This update still downloads the full package, the old way. The faster
+updates start with the next one.
+
+### Better
+- **Small updates:** when only the app changed, Update downloads about
+  2 MB instead of about 25 MB. The packages and OCR files already on the
+  PC are kept. If they do not match, the full package is used, as before.
+- **Ready before you click:** when the app finds an update, it downloads
+  it in the background and checks its signature. The update window then
+  says "Ready to install", and Update installs it without waiting for a
+  download.
+- **Faster download on Windows:** the slow PowerShell progress bar is
+  turned off.
+
+### Fixed
+- Clicking Update twice no longer starts two updates at once. The second
+  click says the update is already running.
+
+---
+
 ## [1.0.8] - 2026-12-10
 
 **New: Sale Entry, a billing screen laid out like MARG.**

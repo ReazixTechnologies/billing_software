@@ -126,43 +126,78 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/reazix-update.XXXXXX") || fail 'Could not crea
 
 # --- Step 1: get the release ZIP --------------------------------------------
 ZIP="$WORK/update.zip"
-if [ -n "${REAZIX_UPDATE_ZIP:-}" ]; then
-  say "Using the local package $REAZIX_UPDATE_ZIP"
-  cp "$REAZIX_UPDATE_ZIP" "$ZIP" || fail "Could not read $REAZIX_UPDATE_ZIP"
-else
+# REAZIX_UPDATES_URL is for the release tests only (scripts/update-test.mjs):
+# whatever it points at, the ZIP must still be signed by Reazix.
+if [ -n "${REAZIX_UPDATES_URL:-}" ]; then REPO_API=$REAZIX_UPDATES_URL; fi
+
+# get_zip auto|full - puts the release ZIP at $ZIP.
+# 1.0.9 - each release has a full package (about 24 MB) and a patch (about
+# 2 MB: the app without the server packages and OCR files, which rarely
+# change). "auto" takes the patch when it fits this copy (the fingerprints in
+# release-manifest.json match); "full" always takes the full package. A ZIP
+# the app already downloaded in the background (.update-cache) is used when
+# its SHA-256 is the release's.
+get_zip() {
+  rm -f "$ZIP" "$ZIP.tag" "$ZIP.sig"
+  if [ -n "${REAZIX_UPDATE_ZIP:-}" ]; then
+    say "Using the local package $REAZIX_UPDATE_ZIP"
+    cp "$REAZIX_UPDATE_ZIP" "$ZIP" || fail "Could not read $REAZIX_UPDATE_ZIP"
+    return 0
+  fi
   say 'Checking for the latest release...'
-  node - "$REPO_API" "$ZIP" <<'NODE' || fail 'Could not download the update. Check the internet connection and try again. Nothing was changed.'
-const [api, out] = process.argv.slice(2);
+  node - "$REPO_API" "$ZIP" "$SYSTEM_DIR" "$1" <<'NODE' || fail 'Could not download the update. Check the internet connection and try again. Nothing was changed.'
+const [api, out, systemDir, mode] = process.argv.slice(2);
 const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const agent = { 'User-Agent': 'ReazixBilling-Updater' };
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return null; } };
 (async () => {
   if (typeof fetch !== 'function') throw new Error('Node.js 18 or newer is needed to download updates.');
   const rel = await fetch(api, { headers: { ...agent, Accept: 'application/json' } });
   if (!rel.ok) throw new Error(`The update server answered ${rel.status}.`);
   const info = await rel.json();
   const assets = info.assets || [];
-  const asset = assets.find((a) => /^Reazix-Billing-v.+\.zip$/i.test(a.name)) || assets.find((a) => /\.zip$/i.test(a.name));
+  let asset = assets.find((a) => /^Reazix-Billing-v.+\.zip$/i.test(a.name)) || assets.find((a) => /\.zip$/i.test(a.name));
+  let kind = 'full';
+  const installed = readJson(path.join(systemDir, 'release-manifest.json'));
+  const req = info.patch && info.patch.requires;
+  const fits = !!(installed && req && req.nodeModules && req.tesseract
+    && req.nodeModules === installed.nodeModules && req.tesseract === installed.tesseract);
+  if (mode !== 'full' && info.patch && info.patch.signature && fits) { asset = info.patch; kind = 'patch'; }
   if (!asset) throw new Error(`Release ${info.tag_name} has no ZIP attached yet. Try again later.`);
   if (!asset.signature) throw new Error(`Release ${info.tag_name} has no signed ZIP yet. Try again later.`);
   fs.writeFileSync(`${out}.tag`, String(info.tag_name));
   fs.writeFileSync(`${out}.sig`, String(asset.signature));
   console.log(`  Latest release: ${info.tag_name}`);
-  const res = await fetch(asset.browser_download_url, { headers: agent });
-  if (!res.ok) throw new Error(`The download failed with ${res.status}.`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (asset.size && buf.length !== asset.size) throw new Error(`The download is incomplete (${buf.length} of ${asset.size} bytes).`);
+  let buf = null;
+  try {
+    const c = fs.readFileSync(path.join(systemDir, '.update-cache', `${info.tag_name}-${kind}.zip`));
+    if (asset.sha256 && crypto.createHash('sha256').update(c).digest('hex') === String(asset.sha256).toLowerCase()) buf = c;
+  } catch (e) { buf = null; }
+  if (buf) {
+    console.log('  The update was already downloaded in the background.');
+  } else {
+    const mb = asset.size ? ` (${(asset.size / 1048576).toFixed(1)} MB)` : '';
+    console.log(`  Downloading ${kind === 'patch' ? 'the changed files' : 'the update'}${mb}...`);
+    const res = await fetch(asset.browser_download_url, { headers: agent });
+    if (!res.ok) throw new Error(`The download failed with ${res.status}.`);
+    buf = Buffer.from(await res.arrayBuffer());
+    if (asset.size && buf.length !== asset.size) throw new Error(`The download is incomplete (${buf.length} of ${asset.size} bytes).`);
+  }
   fs.writeFileSync(out, buf);
-  console.log(`  Downloaded ${(buf.length / 1048576).toFixed(1)} MB`);
 })().catch((e) => { console.error(`  ${e.message}`); process.exit(1); });
 NODE
   # The ZIP must be signed by Reazix, checked by THIS installed copy, so a ZIP
   # swapped on a hacked website is never installed.
   [ -f "$SYSTEM_DIR/verify-update.cjs" ] || fail 'Could not check the update signature (verify-update.cjs missing). Nothing was changed.'
   node "$SYSTEM_DIR/verify-update.cjs" "$ZIP" "$(cat "$ZIP.tag")" "$(cat "$ZIP.sig")" \
-    || fail 'The update was refused because it is not signed by Reazix. Nothing was changed.'
-fi
+    || { rm -rf "$SYSTEM_DIR/.update-cache"; fail 'The update was refused because it is not signed by Reazix. Nothing was changed.'; }
+}
 
 # --- Step 2: open it, and prove every file arrived --------------------------
+extract_zip() {
+rm -rf "$WORK/new"
 say 'Extracting...'
 mkdir -p "$WORK/new"
 if [ "$EXTRACTOR" = unzip ]; then
@@ -224,6 +259,33 @@ if [ -z "$NEW_SYSTEM" ] || [ ! -f "$NEW_SYSTEM/server.js" ]; then
   fail 'The package has no _system/server.js, so it is not a release ZIP. Nothing was changed.'
 fi
 [ -f "$NEW_SYSTEM/dist/index.html" ] || fail 'The package has no built app (dist/). Nothing was changed.'
+}
+
+# Succeeds when the package just opened is a patch that fits this copy,
+# judged by the manifest INSIDE the signed ZIP (latest.json could be changed).
+patch_fits() {
+  node -e 'const fs = require("fs"); const r = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { return null; } }; const a = r(process.argv[1]); const b = r(process.argv[2]); process.exit(a && b && b.kind === "patch" && b.nodeModules && b.tesseract && a.nodeModules === b.nodeModules && a.tesseract === b.tesseract ? 0 : 1);' \
+    "$SYSTEM_DIR/release-manifest.json" "$NEW_SYSTEM/release-manifest.json"
+}
+is_patch() {
+  node -e 'try { process.exit(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).kind === "patch" ? 0 : 1); } catch (e) { process.exit(1); }' "$NEW_SYSTEM/release-manifest.json"
+}
+
+get_zip auto
+extract_zip
+PATCH=''
+if is_patch; then
+  if patch_fits; then
+    PATCH=1
+  elif [ -n "${REAZIX_UPDATE_ZIP:-}" ]; then
+    fail 'This small update package does not fit the installed copy. Use the full package. Nothing was changed.'
+  else
+    say 'The small update does not fit this copy; getting the full update instead...'
+    get_zip full
+    extract_zip
+    is_patch && fail 'The full package was expected. Nothing was changed.'
+  fi
+fi
 
 # --- Step 3: only ever move forward -----------------------------------------
 TO=$(version_of "$NEW_SYSTEM")
@@ -255,6 +317,11 @@ mkdir -p "$ROLLBACK"
 # other app folder (and a rollback puts the old one back); npm is not needed.
 SHIPPED=''
 [ -f "$NEW_SYSTEM/node_modules/express/package.json" ] && SHIPPED=1
+# 1.0.9 - the small update has no packages (node_modules stays as it is) and
+# no OCR files: this copy's dist/tesseract goes into the new dist first.
+if [ -n "$PATCH" ] && [ -d "$SYSTEM_DIR/dist/tesseract" ] && [ ! -e "$NEW_SYSTEM/dist/tesseract" ]; then
+  cp -R "$SYSTEM_DIR/dist/tesseract" "$NEW_SYSTEM/dist/tesseract" || fail 'Could not keep the OCR files (is the disk full?). Nothing was changed.'
+fi
 STATE=applying
 for entry in "$NEW_SYSTEM"/* "$NEW_SYSTEM"/.[!.]*; do
   [ -e "$entry" ] || continue
@@ -276,17 +343,18 @@ done
 # goes into the rollback folder too (so a failed update still puts it back),
 # and is gone once the update succeeds. Only for a full release package;
 # never the books, saved PDFs, the bin or Node.js.
-if [ -n "$SHIPPED" ]; then
+if [ -n "$SHIPPED" ] || [ -n "$PATCH" ]; then
   for entry in "$SYSTEM_DIR"/*; do
     [ -e "$entry" ] || continue
     name=$(basename "$entry")
     case "$name" in data | 'Saved Invoices' | Trash | node | node-dir.txt) continue ;; esac
+    if [ -n "$PATCH" ] && [ "$name" = node_modules ]; then continue; fi
     [ -e "$NEW_SYSTEM/$name" ] || mv "$entry" "$ROLLBACK/$name"
   done
 fi
 
 # --- Step 6: dependencies ----------------------------------------------------
-if [ -z "$SHIPPED" ]; then
+if [ -z "$SHIPPED" ] && [ -z "$PATCH" ]; then
   say 'Reinstalling dependencies (this can take a few minutes)...'
   STATE=installing
   (cd "$SYSTEM_DIR" && npm install --omit=dev --no-audit --no-fund --loglevel=error) \
@@ -302,7 +370,7 @@ for launcher in "$NEW_ROOT"/*.sh "$NEW_ROOT"/*.command "$NEW_ROOT"/*.hta; do
   cp "$launcher" "$ROOT_DIR/" 2>/dev/null || true
 done
 # ...and launchers an older version had that this one no longer ships.
-if [ -n "$SHIPPED" ]; then
+if [ -n "$SHIPPED" ] || [ -n "$PATCH" ]; then
   for f in "$ROOT_DIR"/'Reazix Billing - '* "$ROOT_DIR/READ ME FIRST.txt"; do
     [ -f "$f" ] || continue
     [ -e "$NEW_ROOT/$(basename "$f")" ] || rm -f "$f"
@@ -310,6 +378,8 @@ if [ -n "$SHIPPED" ]; then
 fi
 
 say ''
+# The update downloaded in the background has been used.
+rm -rf "$SYSTEM_DIR/.update-cache"
 say "[OK] Update complete: v$FROM -> v$TO"
 say 'Restart the app to run the new version.'
 say 'If it runs in Docker or as a service, restart that container or service.'
