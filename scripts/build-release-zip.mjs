@@ -349,6 +349,10 @@ function folderHash(dir) {
       const p = join(d, e.name);
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) { walk(p, r); continue; }
+      // npm's hidden lockfile holds the app's own version number, so it
+      // changed every release and no patch ever fitted (1.0.10). The
+      // packages are what count; this file is left out.
+      if (r === '.package-lock.json') continue;
       h.update(r); h.update('\0');
       h.update(createHash('sha256').update(readFileSync(p)).digest());
     }
