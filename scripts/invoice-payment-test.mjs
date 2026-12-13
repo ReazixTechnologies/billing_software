@@ -52,6 +52,12 @@ console.log('\nThe empty row');
 eq(isBlankLine({ id: 1, name: '', quantity: 1, rate: 0, taxPercent: 18 }), true, 'a fresh row is blank');
 eq(isBlankLine({ id: 1, name: 'Pen', rate: 0 }), false, 'a typed name is an item');
 eq(isBlankLine({ id: 1, name: '', rate: 50 }), false, 'a rate is an item');
+// 1.0.11: Card, from the Sale Entry payment window.
+eq(splitFormPayment(info({ mode: 'card' }), 1180), [{ mode: 'card', amount: 1180 }], 'card takes it all');
+{
+  const pays = applyFormPayment([], { ...newPaymentInfo('paid', 'card'), idBase: 'abcdefghi' }, { due: 500, date: '2026-12-13', now: 'T' });
+  eq(pays.map((p) => [p.id, p.mode, p.amount, p.source]), [['pay_abcdefghik', 'card', 500, 'invoice-form']], 'a card payment gets its own id (k), the mode card');
+}
 eq(isBlankLine({ id: 1, name: '', productId: 'p1' }), false, 'a product is an item');
 eq(isBlankLine({ id: 1, name: '', isCharge: true }), false, 'the delivery line is not blank');
 

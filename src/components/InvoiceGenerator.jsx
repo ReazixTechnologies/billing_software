@@ -12,6 +12,7 @@ import { openWhatsAppShare } from '../utils/share';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { useCostCentres } from './useCostCentres';
 import SaleEntry from './SaleEntry';
+import { SePayDialog } from './SaleEntryParts';
 import { CostCentreSelect } from './CostCentrePicker';
 import { centreFields } from '../utils/costCentres';
 import { isExportOrSez, lutCoversDate, normaliseLutArn, fyOf } from '../utils/lut';
@@ -713,7 +714,9 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
   });
   // Sale Entry keeps the rest of the bill (type, payment, terms...) folded
   // away so the grid and the totals fit on one screen, as in MARG.
-  const [seMore, setSeMore] = useState(false);
+  // 1.0.11 - an On / Off switch, remembered: a shop that keeps it Off never
+  // sees the extra cards under the bill.
+  const [seMore, setSeMore] = useState(() => { try { return localStorage.getItem('reazix_seMore') === '1'; } catch { return false; } });
   const switchScreen = (on) => {
     setSaleEntry(on);
     try { localStorage.setItem('reazix_billingScreen', on ? 'sale-entry' : 'standard'); } catch { /* sandboxed */ }
@@ -3285,6 +3288,9 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
       if (e.key === 's' || e.key === 'S') {
         if (!isMeaningfulInvoice()) return; // nothing to save
         e.preventDefault();
+        // Sale Entry: the same as its Save button (asks Paid / Unpaid first).
+        const seSave = document.querySelector('[data-sale-entry] [data-se-save]');
+        if (seSave) { if (!seSave.disabled) seSave.click(); return; }
         saveInvoiceToDB().then(async (no) => { if (no) { toast('Invoice saved', 'success'); await refreshSavedPdf(no); } }).catch(() => toast('Save failed', 'error'));
       } else if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
@@ -3666,6 +3672,17 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
     const no = await handleSaveClick();
     if (no && !editingBill && onStartNew) { clearDraft(); onStartNew(); }
   };
+  // 1.0.11 - Save on Sale Entry first asks Paid / Unpaid and the mode (a
+  // small window), then saves. The choice is set first and the save runs on
+  // the next render, so it is saved with the bill.
+  const [payAsk, setPayAsk] = useState(null); // { print } while the window is open
+  const [saveRequest, setSaveRequest] = useState(null);
+  const askPayment = (print) => {
+    if (readOnlyDoc || saving) return;
+    const problem = validateForSave();
+    if (problem) { toast(problem, 'warning'); return; }
+    setPayAsk({ print });
+  };
 
   const directPrint = async () => {
     if (!printRef.current) return;
@@ -3720,6 +3737,15 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
       toast('Invoice saved, but its PDF in Saved Invoices could not be updated. Use Save & Download.', 'warning');
     }
   };
+
+  // Runs the save the payment window asked for (see askPayment).
+  useEffect(() => {
+    if (!saveRequest) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (saveRequest.print) directPrint();
+    else handleSaleEntrySave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveRequest]);
 
   const generatePDF = async () => {
     if (!printRef.current) return;
@@ -4617,23 +4643,43 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
               onRemoveItem={removeItem}
               onDoneItems={() => { setSeMore(true); setTimeout(jumpPastItems, 60); return true; }}
               totals={totals}
-              onSave={handleSaleEntrySave}
-              onSavePrint={directPrint}
+              onSave={() => askPayment(false)}
+              onSavePrint={() => askPayment(true)}
+              attendedBy={details.attendedBy || ''}
+              onAttendedByChange={(v) => setDetails(prev => ({ ...prev, attendedBy: v }))}
+              staffNames={staffNames}
               saving={saving}
               shop={profile}
               moreOpen={seMore}
               onMore={() => {
                 const open = !seMore;
                 setSeMore(open);
-                if (open) setTimeout(() => document.querySelector('.se-more-bar')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+                try { localStorage.setItem('reazix_seMore', open ? '1' : '0'); } catch { /* storage blocked */ }
+                if (open) setTimeout(() => document.querySelector('.se-more-head')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
               }}
             />
           )}
-          {saleEntry && (
-            <button type="button" className="se-more-bar" aria-expanded={seMore} onClick={() => setSeMore((v) => !v)}>
-              <span>{seMore ? '▾' : '▸'} More details</span>
-              <span className="se-more-hint">type of bill, party&apos;s state and address, payment, terms</span>
-            </button>
+          {saleEntry && payAsk && (
+            <SePayDialog total={totals.total} print={payAsk.print}
+              info={(() => {
+                // A new bill nobody set a payment on opens as Paid, in the mode
+                // used last (a counter sale); a saved bill keeps its own.
+                const untouched = paymentInfo.status === 'unpaid' && paymentInfo.mode === 'upi';
+                if (!untouched || (editingBill && !editingBill._isDuplicate)) return paymentInfo;
+                let last = 'cash';
+                try { last = localStorage.getItem('reazix_lastPayMode') || 'cash'; } catch { /* storage blocked */ }
+                return { ...paymentInfo, status: 'paid', mode: last };
+              })()}
+              onCancel={() => setPayAsk(null)}
+              onConfirm={(choice) => {
+                setPaymentInfo(prev => ({ ...prev, ...choice }));
+                try { if (choice.status === 'paid') localStorage.setItem('reazix_lastPayMode', choice.mode); } catch { /* storage blocked */ }
+                setPayAsk(null);
+                setSaveRequest({ print: payAsk.print, at: Date.now() });
+              }} />
+          )}
+          {saleEntry && seMore && (
+            <h3 className="section-title se-more-head">More details <span className="se-more-hint">type of bill, party&apos;s state and address, payment, terms (switch Off in the bar above to hide)</span></h3>
           )}
 
           {!invoiceTypeBesidePreview && invoiceTypeCard}

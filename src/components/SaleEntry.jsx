@@ -7,13 +7,16 @@
 // (InvoiceGenerator passes it in), so numbering, stock, GST, payment, terms,
 // saving and printing are unchanged. Only the way the bill is typed differs.
 //
-// Keys: Enter moves Product -> Qty -> Rate -> Disc% -> next line. In Product,
+// Keys: Enter moves Client Name -> Mobile -> GSTIN -> the first line, then
+// Product -> Qty -> Rate -> Disc% -> next line (1.0.11). In Product,
 // a barcode or item code adds that product at once; a name shows matches
 // (arrows to choose, Enter to pick). Enter on an empty Product line goes to
-// Save. F2 goes to the party. Ctrl+Delete removes the line. Up/Down move
-// between lines.
+// Save, which asks Paid / Unpaid and how the customer paid. F2 goes to the
+// client name, F9 opens the calculator. Ctrl+Delete removes the line.
+// Up/Down move between lines.
 import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { X, UserPlus } from 'lucide-react';
+import { X, UserPlus, Calculator } from 'lucide-react';
+import { SeCalc } from './SaleEntryParts';
 import { calculateLineItemTax } from '../utils';
 import { cleanBarcode, findByBarcode, isBlankLine, productBarcodes } from '../utils/products';
 
@@ -36,6 +39,7 @@ export default function SaleEntry({
   items, products = [], taxInclusive, showGST,
   onItemChange, onPickProduct, onScan, onRemoveItem, onDoneItems,
   totals, onSave, onSavePrint, saving, shop, onMore, moreOpen,
+  attendedBy = '', onAttendedByChange, staffNames = [],
 }) {
   const rootRef = useRef(null);
   const wrapRef = useRef(null);
@@ -75,6 +79,19 @@ export default function SaleEntry({
   }, [fitH]);
   const saveRef = useRef(null);
   const partyRef = useRef(null);
+  const mobileRef = useRef(null);
+  const gstinRef = useRef(null);
+  const [calcOpen, setCalcOpen] = useState(false);
+  // F9 opens / closes the calculator, from anywhere on this screen.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== 'F9' || e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault();
+      setCalcOpen((v) => !v);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [activeId, setActiveId] = useState(null);
   const [pick, setPick] = useState({ rowId: null, idx: 0 });
   const [partyList, setPartyList] = useState({ open: false, idx: -1 });
@@ -178,6 +195,22 @@ export default function SaleEntry({
   const oneRate = rates.length === 1 ? rates[0] : null;
   const qtyTotal = filled.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
   const discount = (Number(totals?.totalDiscount) || 0) + (Number(totals?.invoiceDiscountAmount) || 0);
+  // The bill in figures, MARG style: goods at their rates, less discount, the
+  // taxable value, the GST (split by rate when there is more than one).
+  const inclusive = !!(taxInclusive && showGST);
+  const goodsValue = filled.reduce((sum, i) => sum + (Number(i.quantity) || 0) * (Number(i.rate) || 0), 0);
+  const gstTotal = (Number(totals?.cgst) || 0) + (Number(totals?.sgst) || 0) + (Number(totals?.utgst) || 0) + (Number(totals?.igst) || 0);
+  const byRate = (() => {
+    if (!showGST) return [];
+    const m = new Map();
+    for (const i of filled) {
+      const r = Number(i.taxPercent) || 0;
+      if (!r) continue;
+      const t = calculateLineItemTax(i, inclusive);
+      m.set(r, (m.get(r) || 0) + (Number(t.taxAmount) || 0));
+    }
+    return [...m.entries()].sort((a, b) => a[0] - b[0]);
+  })();
   const pad = Math.max(0, (fitRows ?? MIN_ROWS) - lines.length);
 
   const partyHits = partyList.open && String(client?.name || '').trim() ? clientMatches.slice(0, 8) : [];
@@ -194,8 +227,27 @@ export default function SaleEntry({
     const hit = partyHits[partyList.idx] || (partyHits.length === 1 ? partyHits[0] : null);
     if (hit) onPickClient(hit);
     setPartyList({ open: false, idx: -1 });
+    mobileRef.current?.focus();
+    mobileRef.current?.select?.();
+  };
+  // Mobile -> GSTIN -> the first line, one Enter each.
+  const toFirstLine = () => {
     const first = lines.find((i) => !isBlankLine(i)) || items.find(isBlankLine);
     if (first) focusCell(first.id, 'product');
+  };
+  const plainEnter = (e) => e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent?.isComposing;
+  const onMobileKey = (e) => {
+    if (!plainEnter(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    gstinRef.current?.focus();
+    gstinRef.current?.select?.();
+  };
+  const onToLinesKey = (e) => {
+    if (!plainEnter(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toFirstLine();
   };
 
   // F2 (the "new" key) goes to the party, as in MARG.
@@ -229,11 +281,11 @@ export default function SaleEntry({
           <input type="date" className="se-input se-big" value={date || ''} onChange={(e) => onDateChange(e.target.value)} disabled={readOnly} aria-label="Bill date" />
         </div>
         <div className="se-field se-party">
-          <button type="button" className="se-label se-linkish" data-shortcut="new" onClick={focusParty} title="Party (F2)">Party F2</button>
+          <button type="button" className="se-label se-linkish" data-shortcut="new" onClick={focusParty} title="Client name (F2)">Client Name <span className="se-fkey">F2</span></button>
           <span className="se-colon">:</span>
           <div className="se-party-box">
             <input ref={partyRef} type="text" className="se-input" value={client?.name || ''} disabled={readOnly} autoComplete="off"
-              placeholder="Cash sale, or type the party name" aria-label="Party name"
+              placeholder="Cash sale, or client name" aria-label="Party name"
               onChange={(e) => { onClientChange({ name: e.target.value }); setPartyList({ open: true, idx: -1 }); }}
               onFocus={() => setPartyList((p) => ({ ...p, open: true }))}
               onBlur={() => setTimeout(() => setPartyList({ open: false, idx: -1 }), 150)}
@@ -254,11 +306,15 @@ export default function SaleEntry({
           {!readOnly && <button type="button" className="se-mini" onClick={onNewClient} title="Save a new party"><UserPlus size={14} /></button>}
         </div>
         <div className="se-field"><span className="se-label">Mobile</span><span className="se-colon">:</span>
-          <input type="tel" className="se-input" value={client?.phone || ''} disabled={readOnly} aria-label="Party mobile" onChange={(e) => onClientChange({ phone: e.target.value })} /></div>
+          <input ref={mobileRef} type="tel" className="se-input" value={client?.phone || ''} disabled={readOnly} aria-label="Party mobile" onKeyDown={onMobileKey} onChange={(e) => onClientChange({ phone: e.target.value })} /></div>
         <div className="se-field"><span className="se-label">GSTIN</span><span className="se-colon">:</span>
-          <input type="text" className="se-input" value={client?.gstin || ''} disabled={readOnly} aria-label="Party GSTIN" maxLength={15} onChange={(e) => onClientChange({ gstin: e.target.value.toUpperCase() })} /></div>
-        <div className="se-field"><span className="se-label">Address</span><span className="se-colon">:</span>
-          <input type="text" className="se-input" value={client?.address || ''} disabled={readOnly} aria-label="Party address" onChange={(e) => onClientChange({ address: e.target.value })} /></div>
+          <input ref={gstinRef} type="text" className="se-input" value={client?.gstin || ''} disabled={readOnly} aria-label="Party GSTIN" maxLength={15} onKeyDown={onToLinesKey} onChange={(e) => onClientChange({ gstin: e.target.value.toUpperCase() })} /></div>
+        <div className="se-field"><span className="se-label">Attended by</span><span className="se-colon">:</span>
+          <input type="text" className="se-input" value={attendedBy || ''} disabled={readOnly || !onAttendedByChange} aria-label="Attended by"
+            list={staffNames.length ? 'se-staff-list' : undefined} autoComplete="off" placeholder={staffNames.length ? 'Staff name' : ''}
+            onKeyDown={onToLinesKey} onChange={(e) => onAttendedByChange?.(e.target.value)} />
+          {staffNames.length > 0 && <datalist id="se-staff-list">{staffNames.map((n) => <option key={n} value={n} />)}</datalist>}
+        </div>
       </div>
 
       <div className="se-grid-wrap" ref={wrapRef}>
@@ -354,36 +410,47 @@ export default function SaleEntry({
         </div>
         <div className="se-box se-totals">
           <div className="se-billvalue"><span>Bill Value</span><b data-se-total="">{money(totals?.total)}</b></div>
-          <div><span>Amount</span><span>{money(totals?.subtotal)}</span></div>
-          {totals?.isInterstate
+          {showGST && (totals?.isInterstate
             ? <div><span>IGST{oneRate ? ` ${oneRate}%` : ''}</span><span>{money(totals?.igst)}</span></div>
             : <>
                 <div><span>SGST{oneRate ? ` ${oneRate / 2}%` : ''}</span><span>{money((totals?.sgst || 0) + (totals?.utgst || 0))}</span></div>
                 <div><span>CGST{oneRate ? ` ${oneRate / 2}%` : ''}</span><span>{money(totals?.cgst)}</span></div>
-              </>}
+              </>)}
+          {Number(totals?.cess) ? <div><span>Cess</span><span>{money(totals.cess)}</span></div> : null}
+          {showGST && <div className="se-strong"><span>Total GST</span><span data-se-gst="">{money(gstTotal)}</span></div>}
           {Number(totals?.roundOff) ? <div><span>Round off</span><span>{money(totals.roundOff)}</span></div> : null}
         </div>
         <div className="se-box se-totals">
-          <div><span>VALUE OF GOODS</span><span>{money(totals?.taxableAmount)}</span></div>
-          <div><span>DISCOUNT</span><span>{money(discount)}</span></div>
-          <div><span>GST</span><span>{money(totals?.totalTaxAmount)}</span></div>
-          {Number(totals?.cess) ? <div><span>CESS</span><span>{money(totals.cess)}</span></div> : null}
+          <div><span>VALUE OF GOODS</span><span data-se-goods="">{money(goodsValue)}</span></div>
+          <div><span>DISCOUNT</span><span>{discount ? `-${money(discount)}` : money(0)}</span></div>
+          <div><span>{showGST ? 'TAXABLE VALUE' : 'NET VALUE'}</span><span>{money(totals?.taxableAmount)}</span></div>
+          {showGST && byRate.length > 1 && byRate.map(([r, v]) => (
+            <div key={r} className="se-dim"><span>GST {r}%</span><span>{money(v)}</span></div>
+          ))}
+          {showGST && <div><span>GST</span><span>{money(gstTotal)}</span></div>}
           {taxInclusive && showGST ? <div className="se-dim"><span>Rates include GST</span><span /></div> : null}
         </div>
       </div>
 
       <div className="se-keys">
-        <span><b>Enter</b> next</span><span><b>F2</b> party</span><span><b>Ctrl+Del</b> remove line</span>
+        <span><b>Enter</b> next</span><span><b>F2</b> client</span><span><b>F9</b> calculator</span><span><b>Ctrl+Del</b> remove line</span>
         <span><b>Ctrl+S</b> save</span><span><b>F11</b> print</span><span><b>Shift+Enter</b> payment</span>
         <span className="se-actions">
+          <button type="button" className="btn btn-secondary" aria-pressed={calcOpen} onClick={() => setCalcOpen((v) => !v)} title="Calculator (F9)">
+            <Calculator size={15} /> Calc
+          </button>
           {onMore && (
-            <button type="button" className="btn btn-secondary" aria-expanded={!!moreOpen} onClick={onMore}
-              title="Type of bill, party's state and address, payment, terms">{moreOpen ? 'Hide details' : 'More details'}</button>
+            <button type="button" role="switch" aria-checked={!!moreOpen} className={`se-switch${moreOpen ? ' se-switch-on' : ''}`} onClick={onMore}
+              title="Show or hide the type of bill, party's state and address, payment and terms under the bill">
+              <span className="se-switch-track" aria-hidden="true"><span className="se-switch-dot" /></span>
+              More details <b>{moreOpen ? 'On' : 'Off'}</b>
+            </button>
           )}
-          <button type="button" ref={saveRef} className="btn btn-primary" onClick={onSave} disabled={saving || readOnly}>{saving ? 'Saving…' : 'Save'}</button>
+          <button type="button" ref={saveRef} className="btn btn-primary" data-se-save="" onClick={onSave} disabled={saving || readOnly}>{saving ? 'Saving…' : 'Save'}</button>
           <button type="button" className="btn btn-secondary" onClick={onSavePrint} disabled={saving}>Save & Print</button>
         </span>
       </div>
+      {calcOpen && <SeCalc onClose={() => { setCalcOpen(false); const blank = items.find(isBlankLine); if (blank && !readOnly) focusCell(blank.id, 'product'); }} />}
     </div>
   );
 }

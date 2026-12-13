@@ -3724,6 +3724,22 @@ html:not([data-theme="dark"]) .welcome-card-close:hover { background: rgba(15, 2
 .se-fit .se-box { padding: 0.4rem 0.9rem; gap: 0.1rem; }
 .se-fit .se-keys { padding: 0.35rem 0.9rem; }
 /* The rest of the bill, folded under Sale Entry until asked for. */
+.se-more-head { margin: 0.25rem 0 0.75rem; }
+.se-more-head .se-more-hint { margin-left: 0.5rem; }
+.se-switch { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.32rem 0.7rem; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--bg, #fff); color: var(--text); font: 500 0.82rem 'Inter', system-ui, sans-serif; white-space: nowrap; }
+.se-switch b { font-weight: 700; color: var(--text-muted); min-width: 1.6em; text-align: left; }
+.se-switch-on b { color: #1d7a3c; }
+.se-switch-track { position: relative; width: 30px; height: 16px; border-radius: 999px; background: #cbd5e1; transition: background 0.15s; flex: 0 0 auto; }
+.se-switch-dot { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: left 0.15s; box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
+.se-switch-on .se-switch-track { background: #1d7a3c; }
+.se-switch-on .se-switch-dot { left: 16px; }
+/* The key hints shrink so the buttons stay on one line with them. */
+.se-keys { flex-wrap: nowrap; }
+.se-keys > span:not(.se-actions) { white-space: nowrap; font-size: 0.74rem; }
+@media (max-width: 1500px) { .se-keys > span:not(.se-actions):nth-child(n+4) { display: none; } }
+@media (max-width: 900px) { .se-keys { flex-wrap: wrap; } }
+.se-actions .btn { padding: 0.32rem 0.75rem; font-size: 0.85rem; white-space: nowrap; }
 .se-more-bar { display: flex; align-items: baseline; gap: 0.75rem; width: 100%; margin: 0 0 1rem; padding: 0.55rem 0.9rem;
   background: var(--bg-secondary, #f1f5f9); border: 1px dashed var(--border); border-radius: 8px; cursor: pointer;
   color: var(--primary, #2563eb); font: 600 0.95rem 'Inter', system-ui, sans-serif; text-align: left; }
@@ -3731,6 +3747,48 @@ html:not([data-theme="dark"]) .welcome-card-close:hover { background: rgba(15, 2
 .se-more-hint { color: var(--text-muted); font-weight: 400; font-size: 0.8rem; }
 .editor-pane.se-compact > .glass-panel { display: none; }
 /* A slimmer toolbar on the Sale Entry screen leaves the room to the bill. */
+.se-fkey { font-size: 0.72em; opacity: 0.75; margin-left: 0.15rem; }
+.se-strong { font-weight: 700; }
+.se-root { position: relative; }
+/* Calculator (F9): floats over the grid, bottom right, above the totals. */
+.se-calc { position: absolute; right: 12px; bottom: 64px; z-index: 40; width: 236px; background: var(--se-panel);
+  border: 1px solid var(--se-line); border-radius: 10px; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.28); overflow: hidden; }
+.se-calc-top { display: flex; justify-content: space-between; align-items: center; padding: 0.3rem 0.6rem;
+  background: var(--se-bar); color: var(--se-bar-text); font: 600 0.85rem 'Inter', system-ui, sans-serif; }
+.se-calc-top .se-x { color: inherit; opacity: 0.85; }
+.se-calc-screen { padding: 0.4rem 0.6rem 0.2rem; }
+.se-calc-sum { color: var(--se-dim); font-size: 0.78rem; text-align: right; min-height: 1.1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.se-calc-input { width: 100%; text-align: right; font: 700 1.25rem Consolas, 'Courier New', monospace; color: var(--se-text);
+  background: var(--se-grid); border: 1px solid var(--se-line); border-radius: 6px; padding: 0.25rem 0.4rem; outline: none; }
+.se-calc-input:focus { border-color: var(--se-label); }
+.se-calc-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 0.45rem 0.6rem 0.6rem; }
+.se-calc-key { padding: 0.4rem 0; border: 1px solid var(--se-line); border-radius: 6px; background: var(--se-grid); color: var(--se-text);
+  font: 600 0.95rem Consolas, 'Courier New', monospace; cursor: pointer; }
+.se-calc-key:hover { border-color: var(--se-label); }
+.se-calc-op { color: var(--se-label); }
+.se-calc-clear { color: var(--danger, #dc2626); }
+/* Payment window on Save. */
+.se-pay-overlay { z-index: 1000; }
+.se-pay { width: min(440px, calc(100vw - 32px)); background: var(--bg, #fff); color: var(--text); border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35); overflow: hidden; font-family: 'Inter', system-ui, sans-serif; }
+.se-pay-top { display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 0.9rem; background: #4d7c6d; color: #fff; font-weight: 600; }
+.se-pay-top .se-x { color: inherit; opacity: 0.9; }
+.se-pay-total { display: flex; justify-content: space-between; align-items: baseline; padding: 0.8rem 1rem 0.4rem; }
+.se-pay-total span { color: var(--text-muted); }
+.se-pay-total b { font: 700 1.6rem Consolas, 'Courier New', monospace; color: #1f6fb2; }
+[data-theme="dark"] .se-pay-total b { color: #8cc6ff; }
+.se-pay-label { padding: 0.4rem 1rem 0; font-size: 0.8rem; color: var(--text-muted); }
+.se-pay-row { display: flex; flex-wrap: wrap; gap: 0.45rem; padding: 0.45rem 1rem; }
+.se-pay-chip { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.45rem 0.8rem; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--bg-secondary, #f1f5f9); color: var(--text); font: 600 0.9rem 'Inter', system-ui, sans-serif; }
+.se-pay-chip.se-pay-on { background: #1f4d3f; border-color: #1f4d3f; color: #fff; }
+.se-pay kbd { font: 600 0.68rem Consolas, monospace; opacity: 0.7; border: 1px solid currentColor; border-radius: 4px; padding: 0 0.25rem; }
+.se-pay-two { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; padding: 0.4rem 1rem; font-size: 0.88rem; }
+.se-pay-two label { display: flex; align-items: center; gap: 0.5rem; color: var(--text-muted); }
+.se-pay-two input { width: 8.5rem; padding: 0.35rem 0.5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+.se-pay-short { color: var(--danger, #dc2626); font-weight: 600; }
+.se-pay-note { padding: 0.4rem 1rem; font-size: 0.85rem; color: var(--text-muted); }
+.se-pay-actions { display: flex; justify-content: flex-end; gap: 0.5rem; padding: 0.8rem 1rem; border-top: 1px solid var(--border); margin-top: 0.4rem; }
 .generator-toolbar.se-toolbar { margin-bottom: 0.6rem; padding: 0.3rem 0.25rem; gap: 0.5rem; }
 .se-toolbar .btn { padding: 0.32rem 0.7rem; font-size: 0.82rem; }
 .se-toolbar .btn svg { width: 15px; height: 15px; }

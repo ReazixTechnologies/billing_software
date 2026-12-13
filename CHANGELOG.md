@@ -4,6 +4,48 @@ All notable changes to **Reazix Billing Software** are listed here.
 
 ---
 
+## [1.0.11] - 2026-12-13
+
+**Sale Entry: payment on Save, a calculator, and the GST in full.**
+
+### How to update
+
+**Current version:** 1.0.10  →  **New version:** 1.0.11
+
+Click **Update** in the app's menu. Your invoices and settings are kept.
+This is the first small update: about 2 MB, usually downloaded in the
+background before you click, so it installs in seconds.
+
+### New
+- **Payment on Save:** Save (or Ctrl+S) on the Sale Entry screen opens a
+  small window: Paid or Unpaid, and how the customer paid: Cash, UPI,
+  Card, UPI + Cash or Bank. Keys: P / U, 1 to 5, Enter saves, Esc goes
+  back. A new bill opens as Paid in the mode used last. With Cash, type
+  the cash given and it shows the change to return.
+- **Card** as a payment mode on the invoice.
+- **Calculator (F9)** on the Sale Entry screen, or the Calc button.
+- **Attended by** on the Sale Entry screen, with your staff names from
+  the Staff screen. It takes the place of Address there (the address is
+  still under More details).
+
+### Better
+- **More details is an On / Off switch** in the bar at the bottom, and the
+  app remembers it. Off (the start) keeps the screen to the bill alone;
+  On shows the type of bill, address, payment and terms under it. The
+  bar is tidier and stays on one line.
+- **Enter goes Client Name → Mobile → GSTIN → the items**, one box at a
+  time.
+- "Party" is now **Client Name** (F2 still goes there).
+- **More in the totals:** SGST, CGST (or IGST), Cess, Total GST, Round
+  off; Value of goods, Discount, Taxable value, and the GST of each rate
+  when the bill has more than one.
+
+### Fixed
+- On a new install, the app could reload by itself in the first few
+  seconds and close a form that had just been opened.
+
+---
+
 ## [1.0.10] - 2026-12-12
 
 **Sale Entry fits one screen, and bills print in MARG style.**
@@ -13,8 +55,8 @@ All notable changes to **Reazix Billing Software** are listed here.
 **Current version:** 1.0.9  →  **New version:** 1.0.10
 
 Click **Update** in the app's menu. Your invoices and settings are kept.
-This is the first update that downloads only the small package (about
-2 MB), so it takes seconds.
+From 1.0.9 this update still downloads the full package (about 25 MB);
+the small updates start with the next one.
 
 ### Better
 - **Sale Entry fits the window** at 100% zoom, as MARG does: the grid

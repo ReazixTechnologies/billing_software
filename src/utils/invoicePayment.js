@@ -10,13 +10,14 @@
 export const FORM_PAYMENT_MODES = [
   ['upi', 'UPI'],
   ['cash', 'Cash'],
+  ['card', 'Card'],
   ['upi-cash', 'UPI + Cash'],
   ['bank-transfer', 'Bank'],
 ];
 export const FORM_PAYMENT_SOURCE = 'invoice-form';
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-// 9 characters, so the c/u/b suffix survives the 10-character receipt number
+// 9 characters, so the c/u/k/b suffix survives the 10-character receipt number
 // the Dashboard prints (RCPT-<first 10 of the id>).
 const newIdBase = () => Date.now().toString(36).slice(-8) + Math.random().toString(36).slice(2, 3);
 
@@ -59,7 +60,7 @@ export function applyFormPayment(payments, info, { due, date, now = new Date().t
   const remaining = r2(Math.max(0, due - paidElsewhere(others)));
   const base = info?.idBase || newIdBase();
   const entries = splitFormPayment(info, remaining).map(({ mode, amount }) => {
-    const id = `pay_${base}${mode === 'cash' ? 'c' : mode === 'upi' ? 'u' : 'b'}`;
+    const id = `pay_${base}${mode === 'cash' ? 'c' : mode === 'upi' ? 'u' : mode === 'card' ? 'k' : 'b'}`;
     return {
       id, amount, date, mode,
       note: info.mode === 'upi-cash' ? 'UPI + Cash' : '',

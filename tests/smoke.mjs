@@ -116,6 +116,9 @@ async function dismissFirstRun(page) {
       return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
     }));
 
+  // On a busy PC the page can still be blank here: wait for a screen to
+  // appear (up to 20 s) instead of giving up on the first look.
+  let blankLooks = 0;
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const hasNav = await page.evaluate(() => !!document.querySelector('.nav-btn'));
     if (hasNav && !(await blockingOverlay())) return;
@@ -129,7 +132,12 @@ async function dismissFirstRun(page) {
         break;
       }
     }
-    if (!clicked) break;
+    if (!clicked) {
+      if (blankLooks >= 40) break;
+      blankLooks += 1;
+      attempt -= 1;
+      await sleep(500);
+    }
   }
 }
 
@@ -1765,7 +1773,13 @@ try {
     await party.fill('Smoke Test Client');
     await party.press('Enter');
     await sleep(400);
-    const afterParty = await page.evaluate(() => document.activeElement?.getAttribute('data-se-col'));
+    // 1.0.11: Enter goes Client Name -> Mobile -> GSTIN -> the first line.
+    const at = () => page.evaluate(() => document.activeElement?.getAttribute('data-se-col') || document.activeElement?.getAttribute('aria-label'));
+    const toMobile = await at();
+    await page.keyboard.press('Enter'); await sleep(200);
+    const toGstin = await at();
+    await page.keyboard.press('Enter'); await sleep(400);
+    const afterParty = await at();
     // A purchase lot's barcode (the tag MARG printed) adds the product; the cursor waits on the next line for the next scan.
     await seCell(0, 'product').fill('SE3955');
     await page.keyboard.press('Enter');
@@ -1783,18 +1797,42 @@ try {
     const grid = await page.locator('[data-se-line]').evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll('td')].map((td) => td.querySelector('input')?.value ?? td.innerText.trim())));
     const shownTotal = await page.locator('[data-se-total]').innerText();
     check('1.0.8 Sale Entry: party, a lot barcode, a name pick, Qty and Disc% by keyboard alone',
-      afterParty === 'product' && afterScan === 'product' && listShown >= 1
+      toMobile === 'Party mobile' && toGstin === 'Party GSTIN' && afterParty === 'product' && afterScan === 'product' && listShown >= 1
         && grid[0]?.[0] === 'Smoke SE Shirt' && grid[0]?.[1] === 'SE418' && grid[1]?.[0] === 'Smoke SE Jeans' && grid[1]?.[2] === '2' && grid[1]?.[5] === '10'
         && grid.length === 3 && grid[2]?.[0] === '',
-      JSON.stringify({ afterParty, afterScan, listShown, grid: grid.map((r) => r.slice(0, 6)) }));
+      JSON.stringify({ toMobile, toGstin, afterParty, afterScan, listShown, grid: grid.map((r) => r.slice(0, 6)) }));
+
+    // 1.0.11: the calculator (F9), and the GST in the totals.
+    await page.keyboard.press('F9'); await sleep(300);
+    const calcIn = page.locator('[data-se-calc] input');
+    await calcIn.fill('200*18%'); await calcIn.press('Enter'); await sleep(150);
+    const calcVal = await calcIn.inputValue();
+    await calcIn.press('Escape'); await sleep(300);
+    const calcClosed = await page.locator('[data-se-calc]').count() === 0;
+    const gstShown = await page.locator('[data-se-gst]').innerText().catch(() => 'none');
+    const gstOn = await page.locator('[data-sale-entry] [data-se-col="gst"]').count() > 0; // the dev copy may bill without GST
+    const labels = await page.locator('[data-sale-entry] .se-head').innerText();
+    check('1.0.11 Sale Entry: Client Name and Attended by, F9 calculator (200*18% = 36), Total GST in the totals',
+      calcVal === '36' && calcClosed && /Client Name/.test(labels) && /Attended by/.test(labels) && !/Address/.test(labels) && (!gstOn || gstShown !== 'none'),
+      JSON.stringify({ calcVal, calcClosed, gstOn, gstShown, labels: labels.replace(/\s+/g, ' ').slice(0, 120) }));
     // Save: the bill is stored like any other, and a blank bill is ready for the next customer.
-    await page.locator('[data-sale-entry]').getByRole('button', { name: 'Save', exact: true }).click();
+    await page.locator('[data-sale-entry] [data-se-save]').click();
+    await sleep(500);
+    // 1.0.11: Save asks Paid / Unpaid and how. A new bill opens as Paid; 3 picks Card, Enter saves.
+    const payShown = await page.locator('[data-se-pay]').count();
+    const payTotal = await page.locator('[data-se-pay-total]').innerText().catch(() => '');
+    await page.keyboard.press('3'); await sleep(150);
+    await page.keyboard.press('Enter');
     await sleep(4000);
     await page.waitForSelector('[data-sale-entry]', { timeout: 20000 });
     const saved = (await getJ('/api/bills')).filter((b) => b.clientName === 'Smoke Test Client' && (b.data?.items || []).some((i) => i.name === 'Smoke SE Shirt'));
     const its = saved[0]?.data?.items || [];
     const fmt = (n) => (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const nextGrid = await page.locator('[data-se-col="product"]').evaluateAll((els) => els.map((e) => e.value));
+    check('1.0.11 Save asks for the payment: the window shows the bill value; Paid by Card is saved with the bill',
+      payShown === 1 && payTotal === shownTotal && saved[0]?.status === 'paid'
+        && (saved[0]?.payments || []).length === 1 && saved[0].payments[0].mode === 'card' && Math.abs(saved[0].payments[0].amount - saved[0].totalAmount) < 0.01,
+      JSON.stringify({ payShown, payTotal, shownTotal, status: saved[0]?.status, payments: (saved[0]?.payments || []).map((x) => [x.mode, x.amount]) }));
     check('1.0.8 Sale Entry: Save stores the bill (items, Disc%, total as shown) and opens a blank bill',
       saved.length === 1 && its.length === 2
         && its[0].productId === 'smoketest-se1' && Number(its[0].quantity) === 1 && Number(its[0].rate) === 1050
@@ -1809,13 +1847,17 @@ try {
       const shown = [...document.querySelectorAll('.editor-pane > .glass-panel')].filter((e) => e.offsetParent !== null).length;
       return { wide: window.innerWidth >= 900 && window.innerHeight >= 560, saveBottom: save && Math.round(save.bottom), paneBottom: pane && Math.round(pane.bottom), shown };
     });
-    await page.locator('[data-sale-entry]').getByRole('button', { name: 'More details' }).click();
+    const moreSwitch = page.locator('[data-sale-entry] [role="switch"]');
+    await moreSwitch.click();
     await sleep(400);
     const shownAfter = await page.evaluate(() => [...document.querySelectorAll('.editor-pane > .glass-panel')].filter((e) => e.offsetParent !== null).length);
-    await page.locator('[data-sale-entry]').getByRole('button', { name: 'Hide details' }).click();
+    const switchedOn = await moreSwitch.getAttribute('aria-checked');
+    await moreSwitch.click();
+    await sleep(300);
+    const switchedOff = await moreSwitch.getAttribute('aria-checked');
     check('1.0.10 Sale Entry fits the window: Save in sight, the other cards folded until More details',
-      (!fit.wide || fit.saveBottom <= fit.paneBottom) && fit.shown === 0 && shownAfter > 0,
-      JSON.stringify({ ...fit, shownAfter }));
+      (!fit.wide || fit.saveBottom <= fit.paneBottom) && fit.shown === 0 && shownAfter > 0 && switchedOn === 'true' && switchedOff === 'false',
+      JSON.stringify({ ...fit, shownAfter, switchedOn, switchedOff }));
     const shopName = await page.locator('[data-se-shop] b').innerText().catch(() => '');
     await page.getByRole('button', { name: 'Show Preview' }).click();
     await sleep(1200);

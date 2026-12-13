@@ -106,6 +106,9 @@ window.addEventListener('blur', () => {
 //      referencing files the SW's cache doesn't have), auto-reload
 //      once — belt-and-braces after case 1.
 if ('serviceWorker' in navigator) {
+  // 1.0.11 - no controller yet means a first install, not an update: the page
+  // already runs the newest code, and reloading would lose what was typed.
+  const wasControlled = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.getRegistration().then(reg => {
     if (!reg) return;
     // Take the waiting SW live if there is one.
@@ -119,7 +122,7 @@ if ('serviceWorker' in navigator) {
     // it ourselves (already-mounted app).
     let alreadyReloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (alreadyReloaded) return;
+      if (!wasControlled || alreadyReloaded) return;
       alreadyReloaded = true;
       window.location.reload();
     });
