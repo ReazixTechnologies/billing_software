@@ -35,6 +35,6 @@ SOFTWARE.
 ## Code libraries
 
 The app also uses open-source libraries, including React, Express, Vite,
-jsPDF, pdf-lib, html2canvas, qrcode, Tesseract.js, DOMPurify, fflate,
+jsPDF, pdf-lib, html2canvas, qrcode, JsBarcode, Tesseract.js, DOMPurify, fflate,
 Lucide icons and the Inter font. Each library's licence is in its own folder
 under `node_modules/` (installed with the app).
