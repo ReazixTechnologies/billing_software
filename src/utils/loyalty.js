@@ -118,7 +118,10 @@ export const DEFAULT_LOYALTY_SETTINGS = {
     maxBillPercent: 100,
     minBill: 0,
     excludeProductIds: [],
-    approval: 'pin', // 'pin' (owner PIN) | 'confirm' (no PIN: a confirmation only)
+    // Who says yes to a redemption: 'otp' (a code on the customer's WhatsApp) |
+    // 'otp-or-pin' (owner PIN only when the code cannot be sent) | 'pin' | 'confirm'
+    redeemBy: 'otp',
+    approval: 'pin', // changes by hand: 'pin' (owner PIN) | 'confirm' (a confirmation only)
     earnOnRedeemed: 'money-part', // 'no' | 'money-part' | 'whole'
   },
   expiry: { mode: 'never', days: 365, months: 12, date: '03-31', inactiveMonths: 12, order: 'oldest' },

@@ -67,7 +67,8 @@ export default [
   <li><b>1 point = ₹</b>: what a point is worth (₹0.10 by default, so 100 points = ₹10).</li>
   <li>The <b>minimum</b> points to redeem, the <b>steps</b> (for example in tens), the most of a bill that points can pay, and the smallest bill to redeem on.</li>
   <li>Whether a bill paid partly with points earns points (on the money part, on all of it, or not at all).</li>
-  <li><b>Approval</b>: the owner's PIN (the app's PIN lock, set in <a href="settings.html#lock">Settings → App lock</a>), or a confirmation only.</li>
+  <li><b>To redeem, ask for</b>: an <b>OTP on the customer's WhatsApp</b> (the usual choice; needs <a href="#whatsapp">WhatsApp connected</a>), the OTP or the owner's PIN when the OTP cannot be sent, the owner's PIN, or a confirmation only.</li>
+  <li><b>To change points by hand, ask for</b>: the owner's PIN (the app's PIN lock, set in <a href="settings.html#lock">Settings → App lock</a>), or a confirmation only.</li>
 </ul>
 <p><b>GST:</b> points used are recorded as a payment on the bill, like cash or UPI, so GST is worked out on the full price of the goods. Ask your CA if you would rather treat points as a discount.</p>
 </section>
@@ -87,10 +88,22 @@ export default [
 <ol>
   <li>Open ${ui('Clients')} and click the customer. The points panel shows the balance, its value, and every entry (earned, used, taken back, changed by hand).</li>
   <li>Click ${ui('Redeem')}, type the points to use, and choose what the customer takes: <b>goods worth the points</b> or <b>a discount</b> on what they buy now.</li>
-  <li>Approve with the owner's PIN. A new bill opens for the customer with the points on it.</li>
+  <li>Click ${ui('Send OTP on WhatsApp')}. A 6-digit code goes to the customer's mobile number. Ask for it, type it, and click ${ui('Verify and make the bill')}. A new bill opens for the customer with the points on it.</li>
   <li>Add the items and save within 30 minutes. The points pay their part of the bill and the rest is paid as usual. ${ui("Don't use points")} takes them off.</li>
 </ol>
-<p>${ui('Change by hand')} adds or removes points with a reason (goodwill, birthday, a correction, points from an old card…), also approved with the PIN. Every change is kept in the customer's history.</p>
+<p>${ui('Change by hand')} adds or removes points with a reason (goodwill, birthday, a correction, points from an old card…), approved with the owner's PIN. Every change is kept in the customer's history.</p>
+</section>
+
+<section id="whatsapp">
+<h2>WhatsApp for the OTP</h2>
+<p>The code is sent from your shop's own WhatsApp Business number, straight from this computer to Meta. You need internet, a WhatsApp Business account with Meta, and a number on its <b>Cloud API</b>. Meta charges your account for each code.</p>
+<ol>
+  <li>In Meta's WhatsApp Manager, copy the <b>Phone number ID</b> and the <b>WhatsApp Business Account ID</b>, and make a permanent <b>access token</b> with the WhatsApp permissions.</li>
+  <li>Open ${ui('Loyalty points')} → ${ui('WhatsApp')}, paste them and click ${ui('Connect')}. The app checks them with Meta before saving.</li>
+  <li>Click ${ui('Create the OTP message')}. Meta must approve it once; ${ui('Check')} shows where it stands.</li>
+  <li>Send a test to your own phone.</li>
+</ol>
+<p>A code is good for 10 minutes. ${ui('Send again')} works after 45 seconds, up to 4 codes in 30 minutes. After 3 wrong codes that customer waits 30 minutes. The access token is kept locked on this computer and is not in your backup file, so on a new computer paste it again.</p>
 </section>
 
 <section id="report">

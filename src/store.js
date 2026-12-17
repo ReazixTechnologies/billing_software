@@ -709,5 +709,13 @@ export const getLoyaltyCustomers = () => apiFetch(`${API}/loyalty/customers`);
 export const getLoyaltyCustomer = (phone) => apiFetch(`${API}/loyalty/customer?phone=${encodeURIComponent(phone)}`);
 export const adjustLoyaltyPoints = (body) => apiFetch(`${API}/loyalty/adjust`, { method: 'POST', body: JSON.stringify(body) });
 export const approveLoyaltyRedeem = (body) => apiFetch(`${API}/loyalty/redeem/approve`, { method: 'POST', body: JSON.stringify(body) });
+// Redeem with a code on the customer's WhatsApp (the server makes and checks it).
+export const sendLoyaltyOtp = (body) => apiFetch(`${API}/loyalty/otp/send`, { method: 'POST', body: JSON.stringify(body) });
+export const verifyLoyaltyOtp = (body) => apiFetch(`${API}/loyalty/otp/verify`, { method: 'POST', body: JSON.stringify(body) });
+export const saveWhatsapp = (body) => apiFetch(`${API}/whatsapp/settings`, { method: 'POST', body: JSON.stringify(body) });
+export const removeWhatsapp = () => apiFetch(`${API}/whatsapp/settings`, { method: 'DELETE' });
+export const getWhatsappTemplate = () => apiFetch(`${API}/whatsapp/template`);
+export const createWhatsappTemplate = () => apiFetch(`${API}/whatsapp/template`, { method: 'POST', body: '{}' });
+export const testWhatsapp = (phone) => apiFetch(`${API}/whatsapp/test`, { method: 'POST', body: JSON.stringify({ phone }) });
 export const cancelLoyaltyRedeem = (ticket) => apiFetch(`${API}/loyalty/redeem/cancel`, { method: 'POST', body: JSON.stringify({ ticket }) });
 export const getLoyaltyReport = (from, to) => apiFetch(`${API}/loyalty/report?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}`);

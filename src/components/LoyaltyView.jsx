@@ -2,7 +2,7 @@
 // earlier versions of the settings. The rules live in utils/loyalty.js; the
 // server applies them to every bill (server.js › LOYALTY POINTS).
 import { useEffect, useMemo, useState } from 'react';
-import { Award, Plus, Trash2, Copy, ChevronUp, ChevronDown, Save, RotateCcw, Download, Upload, FlaskConical, History, BarChart3, Settings2, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Award, Plus, Trash2, Copy, ChevronUp, ChevronDown, Save, RotateCcw, Download, Upload, FlaskConical, History, BarChart3, Settings2, AlertTriangle, CheckCircle2, MessageCircle } from 'lucide-react';
 import { getLoyaltySettings, saveLoyaltySettings, getLoyaltyHistory, getLoyaltyReport, getAllBills, getAllProducts } from '../store';
 import {
   normalizeLoyaltySettings, validateLoyaltySettings, newSlab, newSlabSet, LOYALTY_PRESETS, tryAmount, simulateBills, pointsValue,
@@ -10,6 +10,7 @@ import {
 import { toast } from './Toast';
 import { confirmAction } from './ConfirmModal';
 import HelpButton from './HelpButton';
+import WhatsappSettings from './WhatsappSettings';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const BILL_TYPES = [['tax-invoice', 'Tax invoice'], ['bill-of-supply', 'Bill of supply'], ['composition', 'Composition bill']];
@@ -442,11 +443,14 @@ function SettingsEditor({ initial, pinSet, onSaved, startDirty = false }) {
           <Field label="Most of a bill paid with points (%)"><Num value={s.redeem.maxBillPercent} onChange={(v) => patch('redeem', { maxBillPercent: Number(v) || 0 })} min={1} /></Field>
           <Field label="Smallest bill to redeem on (₹)"><Num value={s.redeem.minBill} onChange={(v) => patch('redeem', { minBill: Number(v) || 0 })} /></Field>
           <Field label="Points on a bill paid with points"><Select value={s.redeem.earnOnRedeemed} onChange={(v) => patch('redeem', { earnOnRedeemed: v })} options={[['money-part', 'Yes, on the part paid in money'], ['no', 'No points'], ['whole', 'Yes, on the whole bill']]} /></Field>
-          <Field label="Approval to redeem or change points" hint={pinSet ? 'Your PIN lock is set.' : 'No PIN lock is set: Settings › App lock.'}>
+          <Field label="To redeem, ask for" hint={String(s.redeem.redeemBy).startsWith('otp') ? 'The code goes to the customer. Connect your number in the WhatsApp tab.' : 'The customer is not asked.'}>
+            <Select value={s.redeem.redeemBy} onChange={(v) => patch('redeem', { redeemBy: v })} options={[['otp', 'OTP on the customer\'s WhatsApp'], ['otp-or-pin', 'OTP, or owner PIN if it cannot be sent'], ['pin', 'Owner PIN'], ['confirm', 'Confirmation only']]} />
+          </Field>
+          <Field label="To change points by hand, ask for" hint={pinSet ? 'Your PIN lock is set.' : 'No PIN lock is set: Settings › App lock.'}>
             <Select value={s.redeem.approval} onChange={(v) => patch('redeem', { approval: v })} options={[['pin', 'Owner PIN'], ['confirm', 'Confirmation only']]} />
           </Field>
         </div>
-        <p style={S.hint}>Redeemed points pay part or all of a bill, like a payment. GST is charged on the full value of the goods. (Ask your CA if you prefer points as a discount before GST.) WhatsApp OTP approval comes with the WhatsApp step.</p>
+        <p style={S.hint}>Redeemed points pay part or all of a bill, like a payment. GST is charged on the full value of the goods. (Ask your CA if you prefer points as a discount before GST.)</p>
       </Panel>
 
       <Panel title="Expiry" doc="loyalty#expiry">
@@ -514,7 +518,7 @@ function Report() {
         </Panel>
         <Panel title="Redemptions">
           <div className="table-scroll"><table className="data-table" style={{ minWidth: 0 }}><thead><tr><th>Date</th><th>Customer</th><th>Bill</th><th>Points</th><th>Value</th><th>Approved</th></tr></thead>
-            <tbody>{r.redemptions.length ? r.redemptions.map((x) => <tr key={x.billId || x.at}><td>{x.date}</td><td>{name(x)}</td><td>{x.invoiceNumber}</td><td>{x.points}</td><td>{money(x.value)}</td><td>{x.approvedBy === 'pin' ? 'PIN' : x.approvedBy === 'confirm' ? 'Confirmed' : x.approvedBy || '-'}</td></tr>) : <tr><td colSpan={6} className="text-muted">None in these dates</td></tr>}</tbody></table></div>
+            <tbody>{r.redemptions.length ? r.redemptions.map((x) => <tr key={x.billId || x.at}><td>{x.date}</td><td>{name(x)}</td><td>{x.invoiceNumber}</td><td>{x.points}</td><td>{money(x.value)}</td><td>{x.approvedBy === 'otp' ? 'WhatsApp OTP' : x.approvedBy === 'pin' ? 'PIN' : x.approvedBy === 'confirm' ? 'Confirmed' : x.approvedBy || '-'}</td></tr>) : <tr><td colSpan={6} className="text-muted">None in these dates</td></tr>}</tbody></table></div>
         </Panel>
         <Panel title="Changed by hand">
           <div className="table-scroll"><table className="data-table" style={{ minWidth: 0 }}><thead><tr><th>Date</th><th>Customer</th><th>Points</th><th>Reason</th><th>Approved</th></tr></thead>
@@ -556,7 +560,7 @@ export default function LoyaltyView() {
   const load = () => getLoyaltySettings().then(setData).catch(() => toast('Could not load the loyalty settings', 'error'));
   useEffect(() => { load(); }, []);
   const ico = { size: 14, style: { verticalAlign: -2 } };
-  const tabs = [['settings', 'Settings', <Settings2 key="i" {...ico} />], ['report', 'Report', <BarChart3 key="i" {...ico} />], ['history', 'Earlier versions', <History key="i" {...ico} />]];
+  const tabs = [['settings', 'Settings', <Settings2 key="i" {...ico} />], ['whatsapp', 'WhatsApp', <MessageCircle key="i" {...ico} />], ['report', 'Report', <BarChart3 key="i" {...ico} />], ['history', 'Earlier versions', <History key="i" {...ico} />]];
   return (
     <div className="dashboard-container">
       <div className="page-header">
@@ -577,6 +581,7 @@ export default function LoyaltyView() {
       {!data ? <div className="glass-panel p-4">Loading…</div> : (
         <>
           {tab === 'settings' && <SettingsEditor key={editorKey} initial={data.settings} pinSet={data.pinSet} startDirty={restored} onSaved={(settings) => { setRestored(false); setData((d) => ({ ...d, settings })); }} />}
+          {tab === 'whatsapp' && <WhatsappSettings status={data.whatsapp} onChanged={(whatsapp) => setData((d) => ({ ...d, whatsapp }))} />}
           {tab === 'report' && <Report />}
           {tab === 'history' && <VersionHistory onRestore={(settings) => {
             setData((d) => ({ ...d, settings: { ...settings, enabled: d.settings.enabled, startDate: d.settings.startDate } }));

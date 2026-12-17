@@ -18,6 +18,7 @@ import { redact } from './src/utils/errorReport.js';
 import { validateCashEntry, cleanCashEntry } from './src/utils/cashBook.js';
 import { validatePurchasePayments } from './src/utils/purchasePayments.js';
 import { reconcileBill, normalizeLoyaltySettings, validateLoyaltySettings, balanceOf, cleanPhone, redeemCheck, pointsValue } from './src/utils/loyalty.js';
+import { createOtpStore, otpMessage, otpTemplate, callMeta, lockText, unlockText, maskPhone, OTP_MINUTES, OTP_RULES, GRAPH_URL } from './src/utils/whatsappOtp.js';
 import { templateTotals, clientYearToDate, nextCounterValue, startFor, numberSeriesFor, counterKeyFor, formatDocNumber, businessKeyOf, getFinancialYearLabel, INVOICE_TYPES } from './src/utils.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -627,14 +628,14 @@ function applyLoyalty(bill, { removed = false, restore = false } = {}) {
   };
 }
 
-// Redemption and hand changes are approved with the owner's PIN (the app's PIN
-// lock), or, when the shop chose so in Loyalty settings, a confirmation only.
+// Hand changes (and redemptions, where the shop chose the PIN) are approved
+// with the owner's PIN (the app's PIN lock), or a confirmation only.
 // Answers the response itself when not approved; returns 'pin' / 'confirm'.
-function loyaltyApproval(res, settings, pin) {
+function loyaltyApproval(res, how, pin) {
   const lock = currentLock();
-  if (settings.redeem.approval === 'confirm' && !pin) return 'confirm';
+  if (how === 'confirm' && !pin) return 'confirm';
   if (!lock) {
-    if (settings.redeem.approval === 'confirm') return 'confirm';
+    if (how === 'confirm') return 'confirm';
     res.status(400).json({ ok: false, error: 'no-pin', message: 'Set an owner PIN first (Settings › App lock), or choose "Confirmation only" for approvals in Loyalty settings.' });
     return null;
   }
@@ -648,7 +649,7 @@ const loyaltyNames = () => {
 };
 
 app.get('/api/loyalty/settings', (req, res) => {
-  res.json({ settings: loyaltySettings(), pinSet: !!currentLock(), today: todayYmd() });
+  res.json({ settings: loyaltySettings(), pinSet: !!currentLock(), today: todayYmd(), whatsapp: whatsappStatus() });
 });
 
 app.post('/api/loyalty/settings', (req, res) => {
@@ -711,7 +712,7 @@ app.post('/api/loyalty/adjust', (req, res) => {
   if (!phone) return res.status(400).json({ ok: false, message: 'This customer has no mobile number.' });
   if (!Number.isFinite(points) || points === 0 || Math.abs(points) > 1000000) return res.status(400).json({ ok: false, message: 'Type the points to add (or a minus number to remove).' });
   if (!reason) return res.status(400).json({ ok: false, message: 'Choose a reason.' });
-  const approvedBy = loyaltyApproval(res, settings, req.body?.pin);
+  const approvedBy = loyaltyApproval(res, settings.redeem.approval, req.body?.pin);
   if (!approvedBy) return undefined;
   const now = new Date();
   const entry = {
@@ -724,26 +725,193 @@ app.post('/api/loyalty/adjust', (req, res) => {
   return res.json({ ok: true, entry, balance: b.balance });
 });
 
-// Redeem: the owner approves N points for this customer; the bill that uses
-// them is saved within 30 minutes with the ticket (bill.data.loyaltyTicket).
-app.post('/api/loyalty/redeem/approve', (req, res) => {
-  const settings = loyaltySettings();
-  if (!settings.enabled) return res.status(400).json({ ok: false, message: 'Loyalty points are switched off.' });
+// ---- WhatsApp connection (the shop's own WhatsApp Business number) ----
+// data/whatsapp.json: { phoneNumberId, businessId, templateName, language,
+// number, name, token }. The token is locked with a key kept in the user's
+// home folder, and is never sent to the browser or put in an export.
+const WHATSAPP_PATH = path.join(DATA_DIR, 'whatsapp.json');
+const WHATSAPP_KEY_PATH = path.join(os.homedir(), '.reazix-billing', 'whatsapp.key');
+// For testing on a developer's PC only, from the command line, never a setting:
+// REAZIX_WHATSAPP_TEST=1 sends nothing and shows the code on the screen;
+// REAZIX_WHATSAPP_URL sends to a pretend Meta on this PC.
+const WHATSAPP_TEST = process.env.REAZIX_WHATSAPP_TEST === '1';
+const WHATSAPP_URL = /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.REAZIX_WHATSAPP_URL || '') ? process.env.REAZIX_WHATSAPP_URL : GRAPH_URL;
+const whatsappKey = (make) => {
+  try {
+    const k = Buffer.from(fs.readFileSync(WHATSAPP_KEY_PATH, 'utf-8').trim(), 'base64');
+    if (k.length === 32) return k;
+  } catch { /* none yet */ }
+  if (!make) return null;
+  const k = crypto.randomBytes(32);
+  fs.mkdirSync(path.dirname(WHATSAPP_KEY_PATH), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(WHATSAPP_KEY_PATH, k.toString('base64'), { mode: 0o600 });
+  return k;
+};
+const whatsappConfig = () => {
+  const c = readJSON(WHATSAPP_PATH, null) || {};
+  const key = c.token ? whatsappKey(false) : null;
+  return { templateName: 'reazix_redeem_otp', language: 'en', phoneNumberId: '', businessId: '', number: '', name: '', ...c, token: key ? unlockText(c.token, key) : '', tokenSaved: !!c.token };
+};
+const whatsappStatus = () => {
+  const { token, tokenSaved, ...c } = whatsappConfig();
+  return {
+    phoneNumberId: c.phoneNumberId, businessId: c.businessId, templateName: c.templateName, language: c.language, number: c.number, name: c.name,
+    connected: !!(token && c.phoneNumberId), testMode: WHATSAPP_TEST,
+    // Moved to another PC or user: the key stayed behind.
+    tokenLost: tokenSaved && !token,
+  };
+};
+const NOT_CONNECTED = 'WhatsApp is not connected yet. Set it up in Loyalty points › WhatsApp.';
+async function sendWhatsappOtp(phone, code) {
+  if (WHATSAPP_TEST) return;
+  const c = whatsappConfig();
+  if (!c.token || !c.phoneNumberId) throw new Error(NOT_CONNECTED);
+  await callMeta(`${c.phoneNumberId}/messages`, { token: c.token, base: WHATSAPP_URL, body: otpMessage(c, phone, code) });
+}
+
+// Saved only when Meta accepts the number and token. A blank token keeps the saved one.
+app.post('/api/whatsapp/settings', async (req, res) => {
+  const b = req.body || {};
+  const old = whatsappConfig();
+  const text = (v) => String(v ?? '').trim();
+  const next = {
+    phoneNumberId: text(b.phoneNumberId), businessId: text(b.businessId),
+    templateName: text(b.templateName) || 'reazix_redeem_otp', language: text(b.language) || 'en',
+  };
+  const token = text(b.token) || old.token;
+  const bad = !/^\d{5,30}$/.test(next.phoneNumberId) ? 'The Phone number ID is a long number from Meta (not the phone number itself).'
+    : next.businessId && !/^\d{5,30}$/.test(next.businessId) ? 'The WhatsApp Business Account ID is a long number from Meta.'
+      : !/^[a-z0-9_]{1,512}$/.test(next.templateName) ? 'The template name can have small letters, numbers and _ only.'
+        : !/^[a-z]{2,3}(_[A-Za-z]{2,4})?$/.test(next.language) ? 'The template language is a code, like en, en_US or hi.'
+          : !token || /\s/.test(token) ? 'Paste the access token.' : '';
+  if (bad) return res.status(400).json({ ok: false, message: bad });
+  try {
+    const info = await callMeta(`${next.phoneNumberId}?fields=display_phone_number,verified_name`, { token, base: WHATSAPP_URL });
+    writeJSON(WHATSAPP_PATH, { ...next, number: text(info.display_phone_number), name: text(info.verified_name), token: lockText(token, whatsappKey(true)) });
+    return res.json({ ok: true, whatsapp: whatsappStatus() });
+  } catch (err) {
+    return res.status(400).json({ ok: false, message: err.message });
+  }
+});
+
+app.delete('/api/whatsapp/settings', (req, res) => {
+  deleteFile(WHATSAPP_PATH);
+  res.json({ ok: true, whatsapp: whatsappStatus() });
+});
+
+// The OTP message template at Meta: its status, or (POST) sent for approval.
+app.get('/api/whatsapp/template', async (req, res) => {
+  const c = whatsappConfig();
+  if (!c.token || !c.businessId) return res.status(400).json({ ok: false, message: 'Save the WhatsApp Business Account ID and access token first.' });
+  try {
+    const r = await callMeta(`${c.businessId}/message_templates?name=${encodeURIComponent(c.templateName)}&fields=name,language,status,category,rejected_reason`, { token: c.token, base: WHATSAPP_URL });
+    const t = (r.data || []).find((x) => x.name === c.templateName && x.language === c.language);
+    return res.json({ ok: true, status: t ? String(t.status || '') : 'NONE', category: t?.category || '', reason: t?.rejected_reason || '' });
+  } catch (err) {
+    return res.status(400).json({ ok: false, message: err.message });
+  }
+});
+
+app.post('/api/whatsapp/template', async (req, res) => {
+  const c = whatsappConfig();
+  if (!c.token || !c.businessId) return res.status(400).json({ ok: false, message: 'Save the WhatsApp Business Account ID and access token first.' });
+  try {
+    const r = await callMeta(`${c.businessId}/message_templates`, { token: c.token, base: WHATSAPP_URL, body: otpTemplate(c) });
+    return res.json({ ok: true, status: String(r.status || 'PENDING') });
+  } catch (err) {
+    return res.status(400).json({ ok: false, message: err.message });
+  }
+});
+
+// A sample code to the owner's own phone. It approves nothing.
+app.post('/api/whatsapp/test', async (req, res) => {
   const phone = cleanPhone(req.body?.phone);
-  if (!phone) return res.status(400).json({ ok: false, message: 'This customer has no mobile number.' });
-  const points = Math.trunc(Number(req.body?.points) || 0);
-  const balance = balanceOf(ledgerFor(readAllFromDir(LOYALTY_LEDGER), phone), todayYmd(), settings).balance;
+  if (!phone) return res.status(400).json({ ok: false, message: 'Type a mobile number to send the test to.' });
+  try {
+    await sendWhatsappOtp(phone, '123456');
+    return res.json({ ok: true, testMode: WHATSAPP_TEST });
+  } catch (err) {
+    return res.status(400).json({ ok: false, message: err.message });
+  }
+});
+
+// ---- Redeem ----
+// Approved points wait on a ticket; the bill that uses them is saved within 30
+// minutes with it (bill.data.loyaltyTicket).
+const loyaltyOtps = createOtpStore();
+// When a code last could not be sent, by phone: what lets 'otp-or-pin' use the PIN.
+const otpSendFailed = new Map();
+
+// Can this customer redeem these points now? Answers the response itself (and
+// returns null) when not.
+function redeemRequest(req, res, settings, pointsIn) {
+  if (!settings.enabled) { res.status(400).json({ ok: false, message: 'Loyalty points are switched off.' }); return null; }
+  const phone = cleanPhone(req.body?.phone);
+  if (!phone) { res.status(400).json({ ok: false, message: 'This customer has no mobile number.' }); return null; }
+  const points = Math.trunc(Number(pointsIn ?? req.body?.points) || 0);
+  const ledger = readAllFromDir(LOYALTY_LEDGER);
+  const balance = balanceOf(ledgerFor(ledger, phone), todayYmd(), settings).balance;
   // Points already held by an open approval for this customer are not free.
   for (const [id, t] of loyaltyTickets) if (t.expires < Date.now()) loyaltyTickets.delete(id);
-  const ledgerNow = readAllFromDir(LOYALTY_LEDGER);
-  const held = [...loyaltyTickets.values()].filter((t) => t.phone === phone).reduce((s, t) => s + ticketLeft(t, ledgerNow), 0);
+  const held = [...loyaltyTickets.values()].filter((t) => t.phone === phone).reduce((s, t) => s + ticketLeft(t, ledger), 0);
   const check = redeemCheck(settings, balance - held, points);
-  if (!check.ok) return res.status(400).json({ ok: false, message: held ? `${check.error} (${held} points are waiting on another bill.)` : check.error });
-  const approvedBy = loyaltyApproval(res, settings, req.body?.pin);
-  if (!approvedBy) return undefined;
+  if (!check.ok) {
+    res.status(400).json({ ok: false, message: held ? `${check.error} (${held} points are waiting on another bill.)` : check.error });
+    return null;
+  }
+  return { phone, points };
+}
+
+function giveTicket(res, settings, { phone, points }, approvedBy) {
   const ticket = `lt_${crypto.randomBytes(9).toString('hex')}`;
   loyaltyTickets.set(ticket, { phone, points, approvedBy, expires: Date.now() + TICKET_MS });
   return res.json({ ok: true, ticket, phone, points, value: pointsValue(points, settings), expiresInMinutes: TICKET_MS / 60000, approvedBy });
+}
+
+const usesOtp = (settings) => settings.redeem.redeemBy === 'otp' || settings.redeem.redeemBy === 'otp-or-pin';
+
+app.post('/api/loyalty/otp/send', async (req, res) => {
+  const settings = loyaltySettings();
+  if (!usesOtp(settings)) return res.status(400).json({ ok: false, message: 'Redeeming does not use an OTP in your Loyalty settings.' });
+  const ask = redeemRequest(req, res, settings);
+  if (!ask) return undefined;
+  const otp = loyaltyOtps.start(ask.phone, ask.points);
+  if (otp.error) return res.status(429).json({ ok: false, error: otp.error, message: otp.message });
+  try {
+    await sendWhatsappOtp(ask.phone, otp.code);
+  } catch (err) {
+    otp.undo();
+    otpSendFailed.set(ask.phone, Date.now());
+    return res.status(400).json({ ok: false, error: 'not-sent', message: err.message, pinAllowed: settings.redeem.redeemBy === 'otp-or-pin' });
+  }
+  otpSendFailed.delete(ask.phone);
+  return res.json({ ok: true, to: maskPhone(ask.phone), points: ask.points, minutes: OTP_MINUTES, resendSeconds: OTP_RULES.resendMs / 1000, ...(WHATSAPP_TEST ? { testCode: otp.code } : {}) });
+});
+
+app.post('/api/loyalty/otp/verify', (req, res) => {
+  const settings = loyaltySettings();
+  const phone = cleanPhone(req.body?.phone);
+  if (!phone || !usesOtp(settings)) return res.status(400).json({ ok: false, message: 'Send a code first.' });
+  const r = loyaltyOtps.verify(phone, req.body?.code);
+  if (!r.ok) return res.status(400).json({ ok: false, error: r.error, message: r.message });
+  // The points are the ones the code was sent for; the balance may have changed since.
+  const ask = redeemRequest(req, res, settings, r.points);
+  return ask ? giveTicket(res, settings, ask, 'otp') : undefined;
+});
+
+// Without an OTP: the owner's PIN or a confirmation, only where the shop chose it.
+app.post('/api/loyalty/redeem/approve', (req, res) => {
+  const settings = loyaltySettings();
+  const by = settings.redeem.redeemBy;
+  const ask = redeemRequest(req, res, settings);
+  if (!ask) return undefined;
+  if (by === 'otp-or-pin') {
+    if (Date.now() - (otpSendFailed.get(ask.phone) || 0) > 10 * 60 * 1000) return res.status(403).json({ ok: false, error: 'otp-needed', message: 'Send the OTP first. The PIN works only when the OTP cannot be sent.' });
+  } else if (by !== 'pin' && by !== 'confirm') {
+    return res.status(403).json({ ok: false, error: 'otp-needed', message: 'Redeeming needs the OTP sent to the customer\'s WhatsApp.' });
+  }
+  const approvedBy = loyaltyApproval(res, by === 'confirm' ? 'confirm' : 'pin', req.body?.pin);
+  return approvedBy ? giveTicket(res, settings, ask, approvedBy) : undefined;
 });
 
 app.post('/api/loyalty/redeem/cancel', (req, res) => {

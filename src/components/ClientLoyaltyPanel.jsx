@@ -1,15 +1,16 @@
 // Clients › a customer's loyalty points: balance, history, Redeem and hand
-// changes. Redeem is approved here (owner PIN, or a confirmation when the shop
-// chose that), then a new bill opens with the points on it: goods worth the
+// changes. Redeem sends an OTP to the customer's WhatsApp (or asks for the owner
+// PIN or a confirmation, when the shop chose that), then a new bill opens with the points on it: goods worth the
 // points, or a discount on what the customer buys. The bill's save uses them.
 import { useEffect, useState } from 'react';
-import { Award, Gift, Percent, PlusCircle, X } from 'lucide-react';
-import { getLoyaltyCustomer, approveLoyaltyRedeem, adjustLoyaltyPoints } from '../store';
+import { Award, Gift, MessageCircle, Percent, PlusCircle, X } from 'lucide-react';
+import { getLoyaltyCustomer, approveLoyaltyRedeem, sendLoyaltyOtp, verifyLoyaltyOtp, adjustLoyaltyPoints } from '../store';
 import { cleanPhone, redeemCheck, pointsValue } from '../utils/loyalty';
 import { toast } from './Toast';
 import HelpButton from './HelpButton';
 
 const TYPE_LABEL = { earn: 'Earned', 'earn-reverse': 'Taken back', redeem: 'Used', 'redeem-reverse': 'Given back', adjust: 'By hand' };
+const LINK = { background: 'none', border: 0, padding: 0, color: 'var(--primary, #2563eb)', cursor: 'pointer', fontSize: 'inherit' };
 const showDate = (d) => (d ? String(d).slice(0, 10).split('-').reverse().join('-') : '');
 const errText = (err, fallback) => {
   if (err?.status === 401) return 'Wrong PIN.';
@@ -17,8 +18,8 @@ const errText = (err, fallback) => {
   return err?.body?.message || fallback;
 };
 
-function PinField({ settings, pinSet, value, onChange, onEnter }) {
-  if (settings.redeem.approval === 'confirm') return null;
+function PinField({ how, pinSet, value, onChange, onEnter }) {
+  if (how === 'confirm') return null;
   return (
     <div className="form-group">
       <label className="form-label" htmlFor="loyalty-pin">Owner PIN</label>
@@ -38,16 +39,38 @@ function RedeemModal({ client, info, settings, pinSet, onClose, onApproved }) {
   const [busy, setBusy] = useState(false);
   const n = Math.trunc(Number(points) || 0);
   const check = redeemCheck(settings, info.balance, n);
-  const approve = async () => {
+  // The OTP: sent = the server's answer for the code now on the customer's phone.
+  const by = settings.redeem.redeemBy;
+  const byOtp = by === 'otp' || by === 'otp-or-pin';
+  const [sent, setSent] = useState(null);
+  const [code, setCode] = useState('');
+  const [wait, setWait] = useState(0);
+  const [problem, setProblem] = useState('');
+  const [pinInstead, setPinInstead] = useState(false);
+  useEffect(() => {
+    if (wait <= 0) return undefined;
+    const t = setTimeout(() => setWait((w) => w - 1), 1000);
+    return () => clearTimeout(t);
+  }, [wait]);
+  const run = async (work, fallback) => {
+    if (busy) return;
     if (!check.ok) { toast(check.error, 'warning'); return; }
     setBusy(true);
-    try {
-      const r = await approveLoyaltyRedeem({ phone: info.phone, points: n, pin });
-      onApproved({ ...r, choice, client, name: client?.name || '' });
-    } catch (err) {
-      toast(errText(err, 'Could not approve the points'), 'error');
+    setProblem('');
+    try { await work(); } catch (err) {
+      if (err?.body?.pinAllowed) setPinInstead(true);
+      if (err?.body?.error === 'locked' || err?.body?.error === 'expired') { setSent(null); setWait(0); }
+      setCode('');
+      setProblem(errText(err, fallback));
     } finally { setBusy(false); }
   };
+  const done = (r) => onApproved({ ...r, choice, client, name: client?.name || '' });
+  const approve = () => run(async () => done(await approveLoyaltyRedeem({ phone: info.phone, points: n, pin })), 'Could not approve the points');
+  const sendCode = () => run(async () => {
+    const r = await sendLoyaltyOtp({ phone: info.phone, points: n });
+    setSent(r); setCode(''); setWait(r.resendSeconds); setPinInstead(false);
+  }, 'Could not send the code');
+  const verify = () => run(async () => done(await verifyLoyaltyOtp({ phone: info.phone, code })), 'Could not check the code');
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Redeem points">
       <div className="modal-content" style={{ maxWidth: 460 }}>
@@ -61,7 +84,7 @@ function RedeemModal({ client, info, settings, pinSet, onClose, onApproved }) {
         </p>
         <div className="form-group">
           <label className="form-label" htmlFor="redeem-points">{settings.pointName} to use</label>
-          <input id="redeem-points" type="number" className="form-input" min={0} step={settings.redeem.step} value={points} onChange={(e) => setPoints(e.target.value)} />
+          <input id="redeem-points" type="number" className="form-input" min={0} step={settings.redeem.step} value={points} disabled={!!sent} onChange={(e) => setPoints(e.target.value)} />
           <div style={{ fontSize: '0.8rem', marginTop: 4, color: check.ok ? 'var(--text-muted)' : '#dc2626' }}>
             {check.ok ? `Worth ₹${pointsValue(n, settings)}` : check.error}
           </div>
@@ -78,13 +101,33 @@ function RedeemModal({ client, info, settings, pinSet, onClose, onApproved }) {
             ))}
           </div>
         </div>
-        <PinField settings={settings} pinSet={pinSet} value={pin} onChange={setPin} onEnter={approve} />
+        {byOtp && !sent && !pinInstead && (
+          <p style={{ fontSize: '0.85rem', margin: '0 0 0.5rem' }}><MessageCircle size={15} style={{ verticalAlign: -3, color: '#16a34a' }} /> A 6-digit code goes to the customer&apos;s WhatsApp: <b>{info.phone}</b></p>
+        )}
+        {sent && (
+          <div className="form-group">
+            <label className="form-label" htmlFor="loyalty-otp">Code sent on WhatsApp to {sent.to}. Ask the customer for it.</label>
+            <input id="loyalty-otp" className="form-input" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} placeholder="6-digit code" value={code}
+              style={{ fontSize: '1.3rem', letterSpacing: '0.35em', textAlign: 'center' }}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} onKeyDown={(e) => { if (e.key === 'Enter' && code.length === 6) verify(); }} />
+            {sent.testCode && <div style={{ fontSize: '0.8rem', marginTop: 4, color: '#b45309' }}>Test mode: nothing was sent. The code is <b>{sent.testCode}</b>.</div>}
+            <div style={{ display: 'flex', gap: 12, fontSize: '0.8rem', marginTop: 6, color: 'var(--text-muted)' }}>
+              <span>Good for {sent.minutes} minutes.</span>
+              <button type="button" style={LINK} disabled={busy || wait > 0} onClick={sendCode}>{wait > 0 ? `Send again in ${wait}s` : 'Send again'}</button>
+              <button type="button" style={LINK} disabled={busy} onClick={() => { setSent(null); setCode(''); setProblem(''); }}>Change {word}</button>
+            </div>
+          </div>
+        )}
+        {(!byOtp || pinInstead) && <PinField how={by === 'confirm' ? 'confirm' : 'pin'} pinSet={pinSet} value={pin} onChange={setPin} onEnter={approve} />}
+        {problem && <div role="alert" style={{ fontSize: '0.83rem', color: '#dc2626', marginBottom: '0.5rem' }}>{problem}{pinInstead ? ' The owner can approve with the PIN instead.' : ''}</div>}
         <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0.25rem 0 1rem' }}>
           A new bill opens with the {word} on it as a payment. Save it within 30 minutes; GST is on the full price of the goods.
         </p>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
-          <button type="button" className="btn btn-primary" onClick={approve} disabled={busy || !check.ok}>{busy ? 'Checking…' : 'Approve and make the bill'}</button>
+          {byOtp && !sent && <button type="button" className={`btn ${pinInstead ? 'btn-secondary' : 'btn-primary'}`} onClick={sendCode} disabled={busy || !check.ok || wait > 0}>{busy ? 'Sending…' : wait > 0 ? `Send OTP in ${wait}s` : 'Send OTP on WhatsApp'}</button>}
+          {sent && <button type="button" className="btn btn-primary" onClick={verify} disabled={busy || code.length !== 6}>{busy ? 'Checking…' : 'Verify and make the bill'}</button>}
+          {(!byOtp || pinInstead) && <button type="button" className="btn btn-primary" onClick={approve} disabled={busy || !check.ok}>{busy ? 'Checking…' : 'Approve and make the bill'}</button>}
         </div>
       </div>
     </div>
@@ -129,7 +172,7 @@ function AdjustModal({ info, settings, pinSet, onClose, onDone }) {
           <label className="form-label" htmlFor="adjust-note">Note</label>
           <input id="adjust-note" className="form-input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} />
         </div>
-        <PinField settings={settings} pinSet={pinSet} value={pin} onChange={setPin} onEnter={save} />
+        <PinField how={settings.redeem.approval} pinSet={pinSet} value={pin} onChange={setPin} onEnter={save} />
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: '0.75rem' }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
           <button type="button" className="btn btn-primary" onClick={save} disabled={busy || !Math.trunc(Number(points))}>Save</button>
