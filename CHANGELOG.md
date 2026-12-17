@@ -4,6 +4,21 @@ All notable changes to **Reazix Billing Software** are listed here.
 
 ---
 
+## [Unreleased]
+
+**Loyalty points: points slabs, points on every bill, and Redeem from Clients.**
+
+### New
+
+- **Loyalty points** (Settings → Features, off to start). Set points slabs once, for example a bill of ₹1,000 to ₹4,999 gets 100 to 150 points at random. Every part of a slab can be changed: fixed, random, percent or per-₹ points, rounding, a lucky bonus, bill types, payment modes, days, hours and customers. Slab sets with dates run festival offers. Also: limits, expiry, point value, and "Try a bill amount" and "Test with last month's bills" to see the cost first.
+- **Points on every bill** with a customer mobile number, added when the bill is saved, from the standard screen or Sale Entry. A message shows the points given and the new balance. Editing a bill never gives points twice. Cancelling or deleting a bill takes its points back, and a credit note that names the original bill takes back its share.
+- **Redeem in Clients.** Each customer shows their points, value, history and next expiry. **Redeem** is approved with the owner PIN, and the customer chooses goods worth the points or a discount. A new bill then opens with the points on it as a payment, so GST stays on the full price. Points can also be changed by hand, with a reason.
+- **On the printed bill**: points earned and the balance, on thermal and A4.
+- **Loyalty report**: points owed and their value, given, used, expired, by month, top customers, and every redemption and change by hand.
+- The points ledger is in the backup file and comes back on restore.
+
+---
+
 ## [1.0.11] - 2026-12-13
 
 **Sale Entry: payment on Save, a calculator, and the GST in full.**

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'url';
 import { redact } from './src/utils/errorReport.js';
 import { validateCashEntry, cleanCashEntry } from './src/utils/cashBook.js';
 import { validatePurchasePayments } from './src/utils/purchasePayments.js';
+import { reconcileBill, normalizeLoyaltySettings, validateLoyaltySettings, balanceOf, cleanPhone, redeemCheck, pointsValue } from './src/utils/loyalty.js';
 import { templateTotals, clientYearToDate, nextCounterValue, startFor, numberSeriesFor, counterKeyFor, formatDocNumber, businessKeyOf, getFinancialYearLabel, INVOICE_TYPES } from './src/utils.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -106,7 +107,7 @@ app.use((req, res, next) => {
 });
 
 // Ensure data directory and sub-directories exist
-const DIRS = ['bills', 'clients', 'templates', 'products', 'expenses', 'recurring', 'receipts', 'profiles', 'purchases', 'productions', 'purchase-orders', 'cash-book'];
+const DIRS = ['bills', 'clients', 'templates', 'products', 'expenses', 'recurring', 'receipts', 'profiles', 'purchases', 'productions', 'purchase-orders', 'cash-book', 'loyalty-ledger', 'loyalty-history'];
 // v1.10.83 - a data folder the app may not write to (inside Program Files, a
 // read-only drive, antivirus "controlled folder access") or a full disk used
 // to crash here with a raw stack trace the launcher never showed. Say it in
@@ -449,8 +450,20 @@ app.post('/api/bills', (req, res) => {
       invoiceNumber: bill.id,
     });
   }
+  // Loyalty points: the ledger is brought in line with this bill before it is
+  // written. Refused (nothing written) only when points are used on the bill
+  // without an approved redemption.
+  let loyalty = null;
+  try {
+    const r = applyLoyalty(bill);
+    if (r.error) return res.status(422).json({ error: 'loyalty', message: r.error });
+    loyalty = r.summary;
+  } catch (err) {
+    // Points must never stop a sale: the bill saves, the next save retries.
+    logLoyaltyError('bill-save', err);
+  }
   writeJSON(filePath, bill);
-  res.json({ success: true });
+  res.json({ success: true, ...(loyalty ? { loyalty } : {}) });
 });
 
 // v1.10.31 — Data-F9.1: block deletion of a bill that's a client-credit
@@ -504,6 +517,8 @@ app.delete('/api/bills/:id', (req, res) => {
       });
     }
   }
+  // Loyalty: a deleted bill gives back its points (and the points used on it).
+  try { applyLoyalty(readJSON(filePath, null), { removed: true }); } catch (err) { logLoyaltyError('bill-delete', err); }
   if (req.query.permanent === '1') {
     try { fs.unlinkSync(filePath); } catch { /* ignore */ }
     invalidateCache('bills');
@@ -519,6 +534,271 @@ app.delete('/api/bills/:id', (req, res) => {
   } catch (err) {
     errRes(res, 500, 'server-error', err);
   }
+});
+
+// ========================
+// LOYALTY POINTS (see docs/LOYALTY_PLAN.md, rules in src/utils/loyalty.js)
+// ========================
+// The ledger (data/loyalty-ledger, one file per entry, never edited) is the
+// truth. Every bill save, delete and restore runs reconcileBill, which writes
+// only the difference, so a bill can be saved any number of times from any
+// screen without giving points twice.
+const LOYALTY_LEDGER = 'loyalty-ledger';
+const loyaltySettings = () => normalizeLoyaltySettings(readJSON(META_PATH, {}).loyaltySettings);
+const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const loyaltyRng = () => crypto.randomInt(0, 2 ** 32) / 2 ** 32;
+const logLoyaltyError = (where, err) => {
+  try { fs.appendFileSync(ERRORS_LOG, `[${new Date().toISOString()}] [loyalty:${where}] ${err?.stack || err}\n`, 'utf-8'); } catch { /* ignore */ }
+};
+// Approved redemptions, by ticket id: { phone, points, approvedBy, expires }.
+// Kept in memory only: a restart cancels them, and the customer asks again.
+const loyaltyTickets = new Map();
+// Points a bill uses now (its redeem entries less any given back).
+const billRedeemed = (ledger, billId) => ledger.filter((e) => e.billId === billId && (e.type === 'redeem' || e.type === 'redeem-reverse'))
+  .reduce((t, e) => t - Number(e.points || 0), 0);
+// What an approval still allows: all of it until a bill uses it, then the
+// approved points less what that bill has used since.
+const ticketLeft = (t, ledger) => (t.billId ? Math.max(0, t.points - (billRedeemed(ledger, t.billId) - (t.base || 0))) : t.points);
+const TICKET_MS = 30 * 60 * 1000;
+
+const writeLedgerEntry = (e) => writeJSON(path.join(DATA_DIR, LOYALTY_LEDGER, safeFileName(e.id) + '.json'), e);
+const ledgerFor = (ledger, phone) => ledger.filter((e) => e.phone === phone);
+
+// A customer on a bill with points but not in Clients yet: added, so the
+// shop finds them there to redeem.
+function ensureLoyaltyClient(bill) {
+  const snap = bill?.data?.client || {};
+  const phone = cleanPhone(snap.phone);
+  if (!phone) return;
+  const clients = readAllFromDir('clients');
+  if (clients.some((c) => cleanPhone(c.phone) === phone)) return;
+  const id = 'cli_' + Date.now() + crypto.randomBytes(3).toString('hex');
+  const keep = ['name', 'address', 'city', 'pin', 'state', 'gstin', 'country', 'email', 'phone', 'isSEZ'];
+  const client = Object.fromEntries(keep.filter((k) => snap[k] !== undefined).map((k) => [k, snap[k]]));
+  if (!String(client.name || '').trim()) client.name = `Customer ${phone.slice(-4)}`;
+  writeJSON(path.join(DATA_DIR, 'clients', safeFileName(id) + '.json'), { ...client, id, addedBy: 'loyalty', addedAt: new Date().toISOString() });
+}
+
+// Brings the ledger in line with one bill and records the result on the bill
+// (bill.data.loyaltyApplied). Returns { error } or { summary } (summary is
+// undefined when loyalty had nothing to do with this bill).
+function applyLoyalty(bill, { removed = false, restore = false } = {}) {
+  if (!bill?.id) return { summary: undefined };
+  const settings = loyaltySettings();
+  const ledger = readAllFromDir(LOYALTY_LEDGER);
+  const ticketId = bill.data?.loyaltyTicket;
+  if (bill.data) delete bill.data.loyaltyTicket;
+  if (!settings.enabled && !ledger.some((e) => e.billId === bill.id)) return { summary: undefined };
+  let ticket = ticketId ? loyaltyTickets.get(ticketId) : null;
+  if (ticket && ticket.expires < Date.now()) { loyaltyTickets.delete(ticketId); ticket = null; }
+  // A ticket belongs to the first bill that uses it. The bill is saved many
+  // times while it is typed (auto-save), so the ticket stays until it expires;
+  // what it still allows is the approved points less what the bill now uses.
+  if (ticket?.billId && ticket.billId !== bill.id) ticket = null;
+  const type = bill.invoiceType || bill.data?.invoiceType;
+  const r = reconcileBill(bill, settings, {
+    ledger, products: readAllFromDir('products'), rng: loyaltyRng, now: new Date(),
+    allBills: type === 'credit-note' ? readAllFromDir('bills') : [],
+    ticket: ticket ? { ...ticket, points: ticketLeft(ticket, ledger) } : null, removed, trustRedeem: restore,
+  });
+  if (r.error) return { error: r.error };
+  for (const e of r.entries) writeLedgerEntry(e);
+  if (ticket && !ticket.billId && r.entries.some((e) => e.type === 'redeem')) {
+    ticket.billId = bill.id;
+    ticket.base = billRedeemed(ledger, bill.id);
+  }
+  if (bill.data && !removed) {
+    if (r.applied) bill.data.loyaltyApplied = r.applied;
+    else delete bill.data.loyaltyApplied;
+  }
+  if (!removed && settings.enabled && r.applied?.phone) {
+    try { ensureLoyaltyClient(bill); } catch (err) { logLoyaltyError('add-client', err); }
+  }
+  if (!r.applied) return { summary: null };
+  const phone = r.applied.phone;
+  const after = phone ? balanceOf(ledgerFor(ledger.concat(r.entries), phone), todayYmd(), settings) : null;
+  return {
+    summary: {
+      ...r.applied,
+      balance: after ? after.balance : null,
+      balanceValue: after ? pointsValue(after.balance, settings) : null,
+      pointName: settings.pointName,
+    },
+  };
+}
+
+// Redemption and hand changes are approved with the owner's PIN (the app's PIN
+// lock), or, when the shop chose so in Loyalty settings, a confirmation only.
+// Answers the response itself when not approved; returns 'pin' / 'confirm'.
+function loyaltyApproval(res, settings, pin) {
+  const lock = currentLock();
+  if (settings.redeem.approval === 'confirm' && !pin) return 'confirm';
+  if (!lock) {
+    if (settings.redeem.approval === 'confirm') return 'confirm';
+    res.status(400).json({ ok: false, error: 'no-pin', message: 'Set an owner PIN first (Settings › App lock), or choose "Confirmation only" for approvals in Loyalty settings.' });
+    return null;
+  }
+  return checkPin(res, lock, pin) ? 'pin' : null;
+}
+
+const loyaltyNames = () => {
+  const names = new Map();
+  for (const c of readAllFromDir('clients')) { const p = cleanPhone(c.phone); if (p && !names.has(p)) names.set(p, { name: c.name || '', clientId: c.id }); }
+  return names;
+};
+
+app.get('/api/loyalty/settings', (req, res) => {
+  res.json({ settings: loyaltySettings(), pinSet: !!currentLock(), today: todayYmd() });
+});
+
+app.post('/api/loyalty/settings', (req, res) => {
+  const next = normalizeLoyaltySettings(req.body?.settings);
+  const { errors, warnings } = validateLoyaltySettings(next);
+  if (errors.length) return res.status(400).json({ ok: false, errors, warnings });
+  const meta = readJSON(META_PATH, {});
+  const prev = meta.loyaltySettings;
+  // Bills dated before the day points were first switched on never earn.
+  if (next.enabled && !next.startDate) next.startDate = todayYmd();
+  if (prev) {
+    const id = `h_${Date.now()}`;
+    writeJSON(path.join(DATA_DIR, 'loyalty-history', `${id}.json`), { id, savedAt: new Date().toISOString(), settings: prev });
+  }
+  meta.loyaltySettings = next;
+  writeJSON(META_PATH, meta);
+  res.json({ ok: true, settings: next, warnings });
+});
+
+// Earlier versions of the settings, newest first.
+app.get('/api/loyalty/history', (req, res) => {
+  const list = readAllFromDir('loyalty-history')
+    .sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)))
+    .map((h) => {
+      const s = normalizeLoyaltySettings(h.settings);
+      return { id: h.id, savedAt: h.savedAt, enabled: s.enabled, sets: s.slabSets.length, slabs: s.slabSets.reduce((t, x) => t + x.slabs.length, 0), pointValue: s.redeem.pointValue, settings: s };
+    });
+  res.json(list);
+});
+
+app.get('/api/loyalty/customers', (req, res) => {
+  const settings = loyaltySettings();
+  const ledger = readAllFromDir(LOYALTY_LEDGER);
+  const names = loyaltyNames();
+  const phones = [...new Set(ledger.map((e) => e.phone).filter(Boolean))];
+  const today = todayYmd();
+  res.json(phones.map((phone) => {
+    const b = balanceOf(ledgerFor(ledger, phone), today, settings);
+    return { phone, ...names.get(phone), ...b, value: pointsValue(b.balance, settings) };
+  }));
+});
+
+app.get('/api/loyalty/customer', (req, res) => {
+  const phone = cleanPhone(req.query.phone);
+  if (!phone) return res.status(400).json({ error: 'bad-phone', message: 'This customer has no mobile number. Add one to give and use points.' });
+  const settings = loyaltySettings();
+  const mine = ledgerFor(readAllFromDir(LOYALTY_LEDGER), phone);
+  const b = balanceOf(mine, todayYmd(), settings);
+  const entries = [...mine].sort((a, c) => String(c.at).localeCompare(String(a.at)));
+  res.json({ phone, ...b, value: pointsValue(b.balance, settings), entries });
+});
+
+// Add or remove points by hand: a reason is required, and the owner approves.
+app.post('/api/loyalty/adjust', (req, res) => {
+  const settings = loyaltySettings();
+  const phone = cleanPhone(req.body?.phone);
+  const points = Math.trunc(Number(req.body?.points));
+  const reason = String(req.body?.reason || '').trim().slice(0, 60);
+  const note = String(req.body?.note || '').trim().slice(0, 200);
+  if (!phone) return res.status(400).json({ ok: false, message: 'This customer has no mobile number.' });
+  if (!Number.isFinite(points) || points === 0 || Math.abs(points) > 1000000) return res.status(400).json({ ok: false, message: 'Type the points to add (or a minus number to remove).' });
+  if (!reason) return res.status(400).json({ ok: false, message: 'Choose a reason.' });
+  const approvedBy = loyaltyApproval(res, settings, req.body?.pin);
+  if (!approvedBy) return undefined;
+  const now = new Date();
+  const entry = {
+    id: `le_${now.getTime().toString(36)}${crypto.randomBytes(3).toString('hex')}`,
+    at: now.toISOString(), date: todayYmd(), phone, type: 'adjust', points, reason, note, approvedBy,
+    ...(points > 0 ? { expiresOn: null } : {}),
+  };
+  writeLedgerEntry(entry);
+  const b = balanceOf(ledgerFor(readAllFromDir(LOYALTY_LEDGER), phone), todayYmd(), settings);
+  return res.json({ ok: true, entry, balance: b.balance });
+});
+
+// Redeem: the owner approves N points for this customer; the bill that uses
+// them is saved within 30 minutes with the ticket (bill.data.loyaltyTicket).
+app.post('/api/loyalty/redeem/approve', (req, res) => {
+  const settings = loyaltySettings();
+  if (!settings.enabled) return res.status(400).json({ ok: false, message: 'Loyalty points are switched off.' });
+  const phone = cleanPhone(req.body?.phone);
+  if (!phone) return res.status(400).json({ ok: false, message: 'This customer has no mobile number.' });
+  const points = Math.trunc(Number(req.body?.points) || 0);
+  const balance = balanceOf(ledgerFor(readAllFromDir(LOYALTY_LEDGER), phone), todayYmd(), settings).balance;
+  // Points already held by an open approval for this customer are not free.
+  for (const [id, t] of loyaltyTickets) if (t.expires < Date.now()) loyaltyTickets.delete(id);
+  const ledgerNow = readAllFromDir(LOYALTY_LEDGER);
+  const held = [...loyaltyTickets.values()].filter((t) => t.phone === phone).reduce((s, t) => s + ticketLeft(t, ledgerNow), 0);
+  const check = redeemCheck(settings, balance - held, points);
+  if (!check.ok) return res.status(400).json({ ok: false, message: held ? `${check.error} (${held} points are waiting on another bill.)` : check.error });
+  const approvedBy = loyaltyApproval(res, settings, req.body?.pin);
+  if (!approvedBy) return undefined;
+  const ticket = `lt_${crypto.randomBytes(9).toString('hex')}`;
+  loyaltyTickets.set(ticket, { phone, points, approvedBy, expires: Date.now() + TICKET_MS });
+  return res.json({ ok: true, ticket, phone, points, value: pointsValue(points, settings), expiresInMinutes: TICKET_MS / 60000, approvedBy });
+});
+
+app.post('/api/loyalty/redeem/cancel', (req, res) => {
+  loyaltyTickets.delete(String(req.body?.ticket || ''));
+  res.json({ ok: true });
+});
+
+// Reports › Loyalty. from / to: YYYY-MM-DD (default: this month).
+app.get('/api/loyalty/report', (req, res) => {
+  const settings = loyaltySettings();
+  const ledger = readAllFromDir(LOYALTY_LEDGER);
+  const names = loyaltyNames();
+  const today = todayYmd();
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from)) ? req.query.from : `${today.slice(0, 8)}01`;
+  const to = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.to)) ? req.query.to : today;
+  const phones = [...new Set(ledger.map((e) => e.phone).filter(Boolean))];
+  let owed = 0, below = 0, expired = 0;
+  const balances = phones.map((phone) => {
+    const b = balanceOf(ledgerFor(ledger, phone), today, settings);
+    if (b.balance > 0) owed += b.balance; else below += b.balance;
+    expired += b.expired;
+    return { phone, ...names.get(phone), balance: b.balance, earned: b.earned, used: b.used, lastVisit: b.lastVisit };
+  });
+  const inRange = ledger.filter((e) => { const d = String(e.date || e.at).slice(0, 10); return d >= from && d <= to; });
+  const sum = (types) => inRange.filter((e) => types.includes(e.type)).reduce((t, e) => t + Number(e.points || 0), 0);
+  const byMonth = {};
+  for (const e of inRange) {
+    const m = String(e.date || e.at).slice(0, 7);
+    const row = byMonth[m] || (byMonth[m] = { month: m, given: 0, used: 0, adjusted: 0 });
+    if (e.type === 'earn' || e.type === 'earn-reverse') row.given += Number(e.points || 0);
+    else if (e.type === 'redeem' || e.type === 'redeem-reverse') row.used -= Number(e.points || 0);
+    else if (e.type === 'adjust') row.adjusted += Number(e.points || 0);
+  }
+  const withName = (e) => ({ ...e, name: names.get(e.phone)?.name || '' });
+  const earnedInRange = new Map();
+  for (const e of inRange) if (e.type === 'earn' || e.type === 'earn-reverse') earnedInRange.set(e.phone, (earnedInRange.get(e.phone) || 0) + Number(e.points || 0));
+  res.json({
+    from, to,
+    pointName: settings.pointName, pointValue: settings.redeem.pointValue,
+    customers: phones.length,
+    owed, owedValue: pointsValue(owed, settings), below, expired,
+    given: sum(['earn', 'earn-reverse']), used: -sum(['redeem', 'redeem-reverse']), adjusted: sum(['adjust']),
+    months: Object.values(byMonth).sort((a, b) => a.month.localeCompare(b.month)),
+    // One row per bill: what it really used (a bill deleted and restored
+    // has two redeem entries and one give-back between them).
+    redemptions: Object.values(inRange.filter((e) => e.type === 'redeem' || e.type === 'redeem-reverse').reduce((acc, e) => {
+      const k = e.billId || e.id;
+      const row = acc[k] || (acc[k] = { billId: e.billId, invoiceNumber: e.invoiceNumber, phone: e.phone, date: e.date, at: e.at, points: 0, value: 0, approvedBy: '' });
+      row.points -= Number(e.points || 0);
+      if (e.type === 'redeem') { row.approvedBy = e.approvedBy || row.approvedBy; if (String(e.at) < String(row.at)) { row.at = e.at; row.date = e.date; } }
+      return acc;
+    }, {})).filter((r) => r.points > 0).map((r) => withName({ ...r, value: pointsValue(r.points, settings) })).sort((a, b) => String(b.at).localeCompare(String(a.at))),
+    adjustments: inRange.filter((e) => e.type === 'adjust').sort((a, b) => String(b.at).localeCompare(String(a.at))).map(withName),
+    top: [...earnedInRange].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([phone, points]) => ({ phone, points, name: names.get(phone)?.name || '', balance: balances.find((x) => x.phone === phone)?.balance ?? 0 })),
+  });
 });
 
 // ========================
@@ -1042,6 +1322,7 @@ app.get('/api/export', (req, res) => {
     productions: readAllFromDir('productions'), // v1.10.83 (#115)
     purchaseOrders: readAllFromDir('purchase-orders'),
     cashBook: readAllFromDir('cash-book'),
+    loyaltyLedger: readAllFromDir('loyalty-ledger'),
     // v1.10.77 - never the PIN hash: a backup file can travel (email, Drive).
     meta: withoutLock(readJSON(META_PATH, {})),
     exportedAt: new Date().toISOString(),
@@ -1076,6 +1357,7 @@ app.post('/api/import', (req, res) => {
     productionCount: 0, productionSkipped: 0,
     purchaseOrderCount: 0, purchaseOrderSkipped: 0,
     cashBookCount: 0, cashBookSkipped: 0,
+    loyaltyCount: 0, loyaltySkipped: 0,
   };
 
   // Helper: upsert one entity to a directory, honouring the overwrite flag.
@@ -1108,6 +1390,16 @@ app.post('/api/import', (req, res) => {
   (data.purchaseOrders || []).forEach(p => upsertOne('purchase-orders', p, 'purchaseOrderCount', 'purchaseOrderSkipped'));
   // v1.10.83 - a cash entry that fails the form's checks is skipped, not saved.
   (data.cashBook || []).forEach(c => { if (validateCashEntry(c)) counts.cashBookSkipped++; else upsertOne('cash-book', cleanCashEntry(c), 'cashBookCount', 'cashBookSkipped'); });
+
+  // Loyalty ledger entries never change once written: only missing ones are
+  // added, whatever the overwrite choice.
+  (data.loyaltyLedger || []).forEach((e) => {
+    if (!e?.id || !e.phone || !Number.isFinite(Number(e.points))) { counts.loyaltySkipped++; return; }
+    const p = path.join(DATA_DIR, 'loyalty-ledger', safeFileName(e.id) + '.json');
+    if (fs.existsSync(p)) { counts.loyaltySkipped++; return; }
+    writeJSON(p, e);
+    counts.loyaltyCount++;
+  });
 
   // meta.json — same gating. Previously always overwrote → counters could
   // regress below existing bill numbers → collision loop on next save.
@@ -2416,6 +2708,13 @@ app.post('/api/trash/:id/restore', (req, res) => {
     if (fs.existsSync(billsPath)) return res.status(409).json({ error: 'An invoice with this number exists again. Rename or delete it first.' });
     fs.renameSync(trashPath, billsPath);
     invalidateCache('bills');
+    // Loyalty: its points come back. Points used on it were approved when it
+    // was first saved, so no new approval is asked for.
+    try {
+      const bill = readJSON(billsPath, null);
+      const r = applyLoyalty(bill, { restore: true });
+      if (bill && r.summary !== undefined) writeJSON(billsPath, bill);
+    } catch (err) { logLoyaltyError('bill-restore', err); }
     res.json({ success: true });
   } catch (err) { errRes(res, 500, 'server-error', err); }
 });

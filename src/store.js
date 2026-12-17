@@ -700,3 +700,14 @@ export const importData = async (jsonString, selection) => {
 
   return result;
 };
+
+// ---- Loyalty points (server.js › LOYALTY POINTS; rules in utils/loyalty.js) ----
+export const getLoyaltySettings = () => apiFetch(`${API}/loyalty/settings`);
+export const saveLoyaltySettings = (settings) => apiFetch(`${API}/loyalty/settings`, { method: 'POST', body: JSON.stringify({ settings }) });
+export const getLoyaltyHistory = () => apiFetch(`${API}/loyalty/history`);
+export const getLoyaltyCustomers = () => apiFetch(`${API}/loyalty/customers`);
+export const getLoyaltyCustomer = (phone) => apiFetch(`${API}/loyalty/customer?phone=${encodeURIComponent(phone)}`);
+export const adjustLoyaltyPoints = (body) => apiFetch(`${API}/loyalty/adjust`, { method: 'POST', body: JSON.stringify(body) });
+export const approveLoyaltyRedeem = (body) => apiFetch(`${API}/loyalty/redeem/approve`, { method: 'POST', body: JSON.stringify(body) });
+export const cancelLoyaltyRedeem = (ticket) => apiFetch(`${API}/loyalty/redeem/cancel`, { method: 'POST', body: JSON.stringify({ ticket }) });
+export const getLoyaltyReport = (from, to) => apiFetch(`${API}/loyalty/report?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}`);

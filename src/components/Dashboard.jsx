@@ -85,7 +85,8 @@ const PAYMENT_MODES = [
   ['bank-transfer', 'Bank Transfer'], ['upi', 'UPI'], ['cash', 'Cash'],
   ['cheque', 'Cheque'], ['card', 'Card'], ['other', 'Other'],
 ];
-const paymentModeName = (mode) => (PAYMENT_MODES.find(([v]) => v === mode) || [])[1] || mode;
+// Points redeemed in Clients › Redeem are a payment line too, not one you pick here.
+const paymentModeName = (mode) => (PAYMENT_MODES.find(([v]) => v === mode) || [])[1] || (mode === 'loyalty-points' ? 'Loyalty points' : mode);
 
 // v1.10.6 — audit L4: was a local copy of getFYOptions. Now imported
 // from ../utils so a bugfix touches one file, not five.
@@ -108,7 +109,7 @@ function ReceiptModal({ target, onClose }) {
   const receiptNo = `RCPT-${(payment.id || '').replace('pay_', '').toUpperCase().slice(0, 10)}`;
   const paymentModeLabel = {
     'bank-transfer': 'Bank Transfer', 'upi': 'UPI', 'cash': 'Cash',
-    'cheque': 'Cheque', 'card': 'Card', 'other': 'Other',
+    'cheque': 'Cheque', 'card': 'Card', 'other': 'Other', 'loyalty-points': 'Loyalty points',
   }[payment.mode] || payment.mode;
 
   const doPrint = () => {
