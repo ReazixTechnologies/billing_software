@@ -1,5 +1,9 @@
 # Customer Loyalty Points: Blueprint
 
+> **Status:** steps 1 and 2 (section 13) are built. Step 3 and later are not.
+> Where this plan and the code differ (for example file names under `data/`),
+> the code and the Help page `docs-site/pages/loyalty.mjs` are right.
+
 > Status: **Planning**. Not built yet. Agreed with the owner on 2026-12-17.
 > This document fixes the design before any code is written, so every step
 > fits without rework.

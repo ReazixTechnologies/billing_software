@@ -41,6 +41,63 @@ export const duplicateBarcode = (products) => {
   return null;
 };
 
+// ---- Barcodes the shop makes for itself ------------------------------------
+// A product with no printed barcode (loose goods, own brand, a supplier who
+// tags nothing) gets an EAN-13 from the range GS1 keeps for use inside one
+// shop: 200 + a 9-digit running number + check digit. No manufacturer is
+// ever given a 200 code, so these never clash with a real product's code.
+// (Weighing scales use 21-29, so 200 stays clear of those too.)
+export const STORE_PREFIX = '200';
+
+// The EAN / UPC check digit of a string of digits (without its check digit).
+export const eanCheckDigit = (digits) => {
+  let sum = 0;
+  const s = String(digits);
+  for (let i = 0; i < s.length; i++) {
+    // Weights 3,1,3,1... counted from the right-most digit.
+    sum += Number(s[s.length - 1 - i]) * (i % 2 === 0 ? 3 : 1);
+  }
+  return String((10 - (sum % 10)) % 10);
+};
+
+// True for an 8, 12 or 13 digit code whose last digit is the right check digit.
+export const hasValidCheckDigit = (code) => {
+  const c = cleanBarcode(code);
+  if (!/^(\d{8}|\d{12}|\d{13})$/.test(c)) return false;
+  return eanCheckDigit(c.slice(0, -1)) === c.slice(-1);
+};
+
+const isStoreCode = (c) => c.length === 13 && c.startsWith(STORE_PREFIX) && hasValidCheckDigit(c);
+
+// `count` new shop barcodes not used by any product. Numbering carries on from
+// the highest one already given, so a deleted product's code is not reused
+// (an old label still stuck on a shelf must not bill something else).
+export const nextStoreBarcodes = (products, count = 1) => {
+  const used = new Set();
+  let high = 0;
+  for (const p of products || []) {
+    for (const b of productBarcodes(p)) {
+      used.add(b.toLowerCase());
+      if (isStoreCode(b)) high = Math.max(high, Number(b.slice(3, 12)));
+    }
+  }
+  const out = [];
+  for (let n = high + 1; out.length < count && n <= 999999999; n++) {
+    const body = STORE_PREFIX + String(n).padStart(9, '0');
+    const code = body + eanCheckDigit(body);
+    if (!used.has(code)) out.push(code);
+  }
+  return out;
+};
+
+// Goods with no barcode at all, each given a new shop barcode. Services are
+// left out: nothing is stuck on a service. Returns the products to save.
+export const withMissingBarcodes = (products) => {
+  const missing = (products || []).filter((p) => !isServiceProduct(p) && productBarcodes(p).length === 0);
+  const codes = nextStoreBarcodes(products, missing.length);
+  return missing.map((p, i) => ({ ...p, barcode: codes[i] }));
+};
+
 // Invoice lines after a scan. A product already on the invoice gets one more;
 // otherwise it fills `rowId` (the row the code was typed into), else the first
 // blank row, else a new row. Never leaves a blank row behind, because blank

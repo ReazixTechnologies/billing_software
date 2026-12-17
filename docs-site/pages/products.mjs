@@ -20,6 +20,7 @@ export default [
   <tr><td>${ui('Import (Excel / CSV)')}</td><td>Adds many products at once from a spreadsheet. See <a href="#import">Importing products</a>.</td></tr>
   <tr><td>${ui('Bulk edit')}</td><td>Turns the list into a grid you can type in, to change many products at once. See <a href="#bulk-edit">Bulk edit</a>. Greyed out until you have a product.</td></tr>
   <tr><td>${ui('Make')}</td><td>Only when manufacturing is turned on: records goods you made from raw materials. See <a href="#manufacturing">Manufacturing</a>.</td></tr>
+  <tr><td>${ui('Labels')}</td><td>Prints barcode stickers, and gives a barcode to products that have none. See <a href="#labels">Barcode labels</a>. Greyed out until you have a product.</td></tr>
   <tr><td>${ui('Add Product')}</td><td>Opens the product form. See <a href="#add-product">Adding a product or service</a>.</td></tr>
 </table></div>
 <p><b>Search by name or HSN...</b> narrows the list as you type. The cross clears it.</p>
@@ -119,8 +120,29 @@ export default [
   <li>One barcode belongs to one product. Saving a code another product already has shows which product has it, and nothing is saved.</li>
   <li>The barcode is kept exactly as scanned, leading zeros included. Capital and small letters count as the same.</li>
   <li>The search box above the list finds products by barcode too.</li>
+  <li><b>No barcode on the product?</b> (loose goods, your own brand, a supplier who tags nothing) Click ${ui('New')} beside the Barcode box. The product gets its own 13-digit code starting with <b>200</b>, a range kept for codes a shop makes itself, so it never matches a real product's code. Save, then print its sticker with <a href="#labels">Labels</a>.</li>
   <li><a href="#bulk-edit">Bulk edit</a> has a Barcode column, and <a href="#import">Import</a> reads a <b>Barcode</b> column (also called EAN, UPC, SKU or Item code). In Excel, format that column as <b>Text</b> first: otherwise Excel turns a long barcode into a number like 8.9E+12, and the import refuses that row.</li>
 </ul>
+</section>
+
+<section id="labels">
+<h3>Barcode labels</h3>
+<p>Print stickers with the barcode, name and price, to stick on products and shelves. Scanning the sticker on an invoice adds the product.</p>
+<ol class="steps">
+  <li><strong>Open</strong>Click ${ui('Labels')} at the top of Products. To print for one product, click the tag button on its row instead: it opens with that product ticked.</li>
+  <li><strong>Products with no barcode</strong>If some have none, the window says how many. Click ${ui('Give them barcodes')}: each gets its own new code (starting 200) and is saved. Products that already have a barcode are not changed.</li>
+  <li><strong>Tick the products</strong>Type how many labels of each in the box on its row. ${ui('Labels = stock')} sets the number to the stock of each ticked product.</li>
+  <li><strong>Choose the label size</strong>A roll for a label printer (50 × 25 mm, 38 × 25 mm, 2 across on an 80 mm roll, or your own size), or an A4 sheet of 65, 48, 40 or 24 labels. On a sheet you have used before, type in <b>Skip the first</b> how many labels are already gone, so printing starts on the next free one.</li>
+  <li><strong>Choose what goes on it</strong>Shop name, product name, the code under the bars, and the price, shown as <b>MRP Rs. 120.00</b>, <b>Price Rs. 120.00</b> or just <b>Rs. 120.00</b>. The price is the product's selling price. The pictures show the first labels as they will print.</li>
+  <li><strong>Print</strong>Click ${ui('Print')}. With a printer chosen under <b>Printer</b>, the labels go straight to it; otherwise the print window opens. ${ui('Save PDF')} saves them instead.</li>
+</ol>
+<ul>
+  <li>The app remembers the size, what goes on the label and the printer, on this computer.</li>
+  <li>Codes of 13, 12 or 8 digits with a correct last digit print as standard EAN-13, UPC-A or EAN-8 barcodes; any other code (such as INK-77 or a MARG tag) prints as Code 128. Both kinds scan with any normal scanner.</li>
+  <li>If you tick a product with no barcode, Print asks whether to give it one first.</li>
+  <li>When printing on a label printer through the print window, choose the label size as the paper size and set the scale to 100% (not "Fit to page").</li>
+</ul>
+<div class="note tip"><strong>Something wrong?</strong><p>A label says "Barcode cannot be printed": the product's code has letters a barcode cannot carry (such as Hindi letters). Change the code, or clear it and click ${ui('New')}.</p><p>Labels print shifted on an A4 sheet: check the sheet's label size on its packet matches the one chosen, and that the print window's scale is 100%.</p></div>
 </section>
 
 <section id="bulk-edit">

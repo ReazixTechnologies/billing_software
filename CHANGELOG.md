@@ -6,7 +6,7 @@ All notable changes to **Reazix Billing Software** are listed here.
 
 ## [Unreleased]
 
-**Loyalty points: points slabs, points on every bill, and Redeem from Clients.**
+**Loyalty points with WhatsApp messages, and barcode labels.**
 
 ### New
 
@@ -18,6 +18,18 @@ All notable changes to **Reazix Billing Software** are listed here.
 - **On the printed bill**: points earned and the balance, on thermal and A4.
 - **Loyalty report**: points owed and their value, given, used, expired, by month, top customers, and every redemption and change by hand.
 - The points ledger is in the backup file and comes back on restore.
+- **Print barcode labels:** Products → **Labels**. Tick products, type how
+  many of each (or **Labels = stock**), choose a roll size for a label
+  printer (50 × 25, 38 × 25, 2 across on 80 mm, or your own size) or an
+  A4 sheet of 65, 48, 40 or 24 labels, and choose shop name, product name,
+  code and price (MRP / Price). See the labels before printing; print
+  straight to a chosen printer, or save a PDF. On a part-used sheet, skip
+  the labels already gone. The tag button on a product's row prints just
+  that product.
+- **A barcode for products with none:** **New** beside the Barcode box, or
+  **Give them barcodes** in the Labels window for every product at once.
+  Each gets its own 13-digit code starting 200 (the range kept for codes a
+  shop makes itself), so it never matches a real product's code.
 
 ---
 
