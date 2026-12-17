@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
-import { Package, Search, Plus, Edit3, Trash2, X, Save, Upload, Table2, Factory } from 'lucide-react';
+import { Package, Search, Plus, Edit3, Trash2, X, Save, Upload, Table2, Factory, Tag, WandSparkles } from 'lucide-react';
 import { getAllProducts, saveProduct, deleteProduct, getProfile, getStockAlertSettings, getEnabledModules } from '../store';
 import { getAllUnits, getCountryConfig, formatCurrency, isModuleEnabled, isServiceProduct, trackedStock, filterUnitsByMode, getDefaultUnitForMode } from '../utils';
 import { productsCsvToList, PRODUCTS_SAMPLE } from '../utils/listCsv';
 import CsvListImport from './CsvListImport';
 import { bomError, unitCost } from '../utils/manufacturing';
-import { cleanBarcode, findByBarcode, productBarcodes } from '../utils/products';
+import { cleanBarcode, findByBarcode, nextStoreBarcodes, productBarcodes } from '../utils/products';
+import LabelPrintModal from './LabelPrintModal';
 import { BomEditor, MakeModal, ProductionList } from './Manufacturing';
 import { toast } from './Toast';
 import { confirmAction } from './ConfirmModal';
@@ -202,6 +203,8 @@ export default function InventoryView() {
     ...(kind === 'service' && !serviceUnits.some(u => u.label === prev.unit) ? { unit: getDefaultUnitForMode('services') } : {}),
   }));
   const [showImport, setShowImport] = useState(false);
+  // Barcode labels: null when closed, else the products ticked to start with.
+  const [labels, setLabels] = useState(null);
 
   return (
     <div className="dashboard-container">
@@ -227,6 +230,10 @@ export default function InventoryView() {
               <Factory size={16} /> Make
             </button>
           )}
+          <button className="btn btn-secondary" onClick={() => setLabels({})} disabled={!products.length || bulkEdit}
+            title="Print barcode stickers for your products, and give barcodes to products that have none">
+            <Tag size={16} /> Labels
+          </button>
           <button className="btn btn-primary" data-shortcut="new" onClick={openAdd}>
             <Plus size={18} /> Add Product
           </button>
@@ -238,6 +245,7 @@ export default function InventoryView() {
           parse={(text) => { const r = productsCsvToList(text, products); return { list: r.products, updates: r.updates, skipped: r.skipped, errors: r.errors, notes: r.notes }; }}
           save={saveProduct} onClose={() => setShowImport(false)} onDone={() => { setShowImport(false); loadProducts(); }} />
       )}
+      {labels && <LabelPrintModal products={products} initial={labels} onClose={() => setLabels(null)} onProductsChanged={loadProducts} />}
       {showMake && <MakeModal products={products} currency={profileCurrency} onClose={() => setShowMake(false)} onSaved={afterProduction} />}
 
       {/* Search */}
@@ -278,12 +286,22 @@ export default function InventoryView() {
               </div>
               <div className="form-group">
                 <label className="form-label">Barcode <HelpButton title="Barcode" doc="products#barcode" size={14} /></label>
-                {/* Enter ends a scan: it must not do anything else in this form. */}
-                <input type="text" className="form-input" value={form.barcode}
-                  onChange={e => updateField('barcode', e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
-                  placeholder="Scan or type" autoComplete="off"
-                  title="Click here and scan the product. Scanning this code on an invoice then adds the product." />
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {/* Enter ends a scan: it must not do anything else in this form. */}
+                  <input type="text" className="form-input" value={form.barcode} style={{ flex: 1, minWidth: 0 }}
+                    onChange={e => updateField('barcode', e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
+                    placeholder="Scan or type" autoComplete="off"
+                    title="Click here and scan the product. Scanning this code on an invoice then adds the product." />
+                  {/* No barcode on the product: make the shop's own (see nextStoreBarcodes). */}
+                  {!cleanBarcode(form.barcode) && form.kind !== 'service' && (
+                    <button type="button" className="btn btn-secondary" style={{ padding: '0 0.6rem', whiteSpace: 'nowrap' }}
+                      onClick={() => updateField('barcode', nextStoreBarcodes(products, 1)[0] || '')}
+                      title="The product has no barcode printed on it: make a new one for it. Print it with Labels.">
+                      <WandSparkles size={14} /> New
+                    </button>
+                  )}
+                </div>
               </div>
               {(form.moreBarcodes || form.kind !== 'service') && (
                 <div className="form-group">
@@ -423,6 +441,11 @@ export default function InventoryView() {
                         <button className="icon-btn icon-btn-blue" onClick={() => openEdit(product)} title="Edit">
                           <Edit3 size={15} />
                         </button>
+                        {!isServiceProduct(product) && (
+                          <button className="icon-btn" onClick={() => setLabels({ [product.id]: 1 })} title="Print barcode labels" aria-label={`Print barcode labels for ${product.name}`}>
+                            <Tag size={15} />
+                          </button>
+                        )}
                         <button className="icon-btn icon-btn-red" onClick={() => handleDelete(product.id)} title="Delete">
                           <Trash2 size={15} />
                         </button>

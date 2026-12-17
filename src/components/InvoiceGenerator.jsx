@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
+import { flushSync } from 'react-dom';
 import { Maximize2, ArrowLeft, Plus, Trash2, Download, UserPlus, Pencil, Settings, ChevronUp, ChevronDown, MessageCircle, Check, Loader, Truck, Printer, Eye, EyeOff, QrCode, ScanBarcode } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
-import { saveBill, deleteBill, applyStockChanges, getNextInvoiceNumber, getTermsTemplates, getAllClients, saveClient, getProfile, getAllProducts, getInvoiceDisplayOptions, saveInvoiceDisplayOptions, getAllProfiles, getRegionMode, saveRecurring, getAllRecurring, getAllBills, getEnabledModules, getBusinessType, getStaff } from '../store';
+import { saveBill, deleteBill, applyStockChanges, getNextInvoiceNumber, getTermsTemplates, getAllClients, saveClient, getProfile, getAllProducts, getInvoiceDisplayOptions, saveInvoiceDisplayOptions, getAllProfiles, getRegionMode, saveRecurring, getAllRecurring, getAllBills, getEnabledModules, getBusinessType, getStaff, getLoyaltySettings, getLoyaltyCustomer, cancelLoyaltyRedeem } from '../store';
+import { cleanPhone, BILL_TYPES_EARNING } from '../utils/loyalty';
 import { INVOICE_TYPES, isModuleEnabled, businessKeyOf, GST_DOC_NUMBER, COUNTRIES, printedSubtotal, deliveryChargeLine, stockEffect, appliedStock, stockDelta, generateEWayBillJSON, formatCurrency, getCountryConfig, getStatesForCountry, getAllUnits, addCustomUnit, removeCustomUnit, getCountriesForRegion, TDS_SECTIONS, TCS_SECTIONS, REMOVED_TCS_SECTIONS, TERMS_PRESETS, getActiveAccounts, getDefaultAccount, getAccountById, getDefaultUnitForMode, filterUnitsByMode, PAPER_SIZES, getPaperSize, computeInvoiceTotals, clientYearToDate, htmlHasText, ORDER_DETAIL_FIELDS, invoiceOptionOn, DEFAULT_DECLARATION, decodeGstin, safePageBoundaries, localToday, toLocalIsoDate, parseLocalDate, paymentStatusFor, getStateCode, amountDue, SALES_INVOICE_TYPES } from '../utils';
 import { getPrintSettings, savePrintSettings } from '../utils/printSettings';
 import { getDirectPrinter, printPdfDirect } from '../utils/directPrint';
@@ -642,7 +644,7 @@ function fitSpacersToOnePage(container, pageWmm, pageHmm, ps) {
   return () => undo.reverse().forEach((f) => f());
 }
 
-export default function InvoiceGenerator({ onBack, onStartNew, profile: profileProp, editingBill, initialType }) {
+export default function InvoiceGenerator({ onBack, onStartNew, profile: profileProp, editingBill, initialType, loyaltyStart }) {
   const draft = loadDraft();
   const [allProfiles, setAllProfiles] = useState([]);
   const [activeProfile, setActiveProfile] = useState(profileProp);
@@ -660,7 +662,27 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
   // email/phone/isSEZ must be part of initial state — otherwise the SEZ flag
   // set inside ClientModal is silently discarded on save, and reopening the
   // bill can never restore contact fields even if the saved client has them.
-  const [client, setClient] = useState(draft?.client || { name: '', address: '', city: '', pin: '', state: '', gstin: '', country: '', email: '', phone: '', isSEZ: false });
+  const [client, setClient] = useState(() => {
+    const blank = { name: '', address: '', city: '', pin: '', state: '', gstin: '', country: '', email: '', phone: '', isSEZ: false };
+    // Clients › Redeem points opens a new bill for that customer.
+    if (loyaltyStart) {
+      const c = loyaltyStart.client || {};
+      const pick = Object.fromEntries(Object.keys(blank).filter((k) => c[k] !== undefined && c[k] !== null).map((k) => [k, c[k]]));
+      return { ...blank, ...pick, name: c.name || loyaltyStart.name || '', phone: c.phone || loyaltyStart.phone || '' };
+    }
+    return draft?.client || blank;
+  });
+  // Loyalty points: the shop's settings, this customer's balance, and points
+  // approved in Clients › Redeem to pay this bill (paid like a payment line,
+  // mode 'loyalty-points'; the server checks the approval and the balance).
+  const [loyaltyCfg, setLoyaltyCfg] = useState(null);
+  const [loyaltyInfo, setLoyaltyInfo] = useState(null);
+  const [loyaltyRedeem, setLoyaltyRedeem] = useState(() => (loyaltyStart?.ticket
+    ? { ticket: loyaltyStart.ticket, points: loyaltyStart.points, value: loyaltyStart.value, choice: loyaltyStart.choice || 'goods', payId: `pay_loy_${String(loyaltyStart.ticket).slice(3, 15)}`, off: false }
+    : null));
+  // What the printed bill shows: the server's answer to the last save.
+  const [loyaltyApplied, setLoyaltyApplied] = useState(() => editingBill?.data?.loyaltyApplied || null);
+  const lastLoyaltyNote = useRef(editingBill?.data?.loyaltyApplied ? `${editingBill.data.loyaltyApplied.earned}|${editingBill.data.loyaltyApplied.redeemed}` : '');
   // v1.9.1 — preview zoom (session-only). Reads from printSettings for the
   // initial value so the user's preference carries across bill switches.
   // v1.10.33 — Was READ-ONLY: the initial-load line pulled from
@@ -817,7 +839,50 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
   // v1.10.37 — Keyboard nav on client picker. Arrow keys cycle,
   // Enter commits, Escape closes. -1 = no highlight yet.
   const [clientPickerIdx, setClientPickerIdx] = useState(-1);
-  const [selectedClientId, setSelectedClientId] = useState(null);
+  const [selectedClientId, setSelectedClientId] = useState(() => loyaltyStart?.client?.id || null);
+  useEffect(() => {
+    let live = true;
+    getLoyaltySettings().then((r) => { if (live) setLoyaltyCfg(r?.settings || null); }).catch(() => { /* points simply not shown */ });
+    return () => { live = false; };
+  }, []);
+  const loyaltyPhone = loyaltyCfg?.enabled ? cleanPhone(client.phone) : '';
+  useEffect(() => {
+    if (!loyaltyPhone) return undefined;
+    let live = true;
+    const t = setTimeout(() => {
+      getLoyaltyCustomer(loyaltyPhone).then((r) => { if (live) setLoyaltyInfo(r); }).catch(() => { /* not shown */ });
+    }, 350);
+    return () => { live = false; clearTimeout(t); };
+  }, [loyaltyPhone]);
+  // The approved points this bill takes: as many as the shop's "most of a
+  // bill" share allows, in whole redeem steps. { points, value }.
+  const loyaltyPay = (total) => {
+    if (!loyaltyRedeem || loyaltyRedeem.off || !loyaltyCfg || !BILL_TYPES_EARNING.includes(invoiceType)) return { points: 0, value: 0 };
+    const rd = loyaltyCfg.redeem || {};
+    const pv = Number(rd.pointValue) || 0;
+    if (pv <= 0) return { points: 0, value: 0 };
+    const step = Math.max(1, Number(rd.step) || 1);
+    const room = (Number(total) || 0) * (Number(rd.maxBillPercent) || 100) / 100;
+    const points = Math.min(Number(loyaltyRedeem.points) || 0, Math.floor(Math.floor(room / pv + 1e-9) / step) * step);
+    return { points, value: Math.round(points * pv * 100) / 100 };
+  };
+  // After a save: "+120 points", once per change (auto-save saves often).
+  const noteLoyalty = (sum) => {
+    // Now, so a print right after this save shows the points.
+    if (sum !== undefined) flushSync(() => setLoyaltyApplied(sum || null));
+    if (!sum?.phone) return;
+    const key = `${sum.earned}|${sum.redeemed}`;
+    if (key === lastLoyaltyNote.current) return;
+    lastLoyaltyNote.current = key;
+    if (sum.balance !== null && sum.balance !== undefined) setLoyaltyInfo((prev) => ({ ...(prev || {}), phone: sum.phone, balance: sum.balance, value: sum.balanceValue }));
+    const word = (sum.pointName || 'Points').toLowerCase();
+    const parts = [];
+    if (sum.earned > 0) parts.push(`+${sum.earned} ${word}${sum.lucky ? ' (lucky bill!)' : ''}`);
+    if (sum.redeemed > 0) parts.push(`${sum.redeemed} ${word} used`);
+    if (!parts.length && sum.reason) parts.push(`No ${word}: ${sum.reason}`);
+    if (!parts.length) return;
+    toast(`${parts.join(', ')}. Balance ${sum.balance ?? '-'} ${word}${sum.balanceValue ? ` (₹${sum.balanceValue})` : ''}.${sum.messageQueued ? ' The customer gets a WhatsApp message in about a minute.' : ''}`, sum.earned > 0 || sum.redeemed > 0 ? 'success' : 'info', 5000);
+  };
   const [showClientModal, setShowClientModal] = useState(false);
   const [modalClient, setModalClient] = useState(null);
   const [isEditingClient, setIsEditingClient] = useState(false);
@@ -2214,6 +2279,19 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
       } catch { /* non-fatal — reconciliation pass will catch it */ }
     }
     if (creditPlan?.targetEntry) seedPayments.push(creditPlan.targetEntry);
+    // Points approved in Clients › Redeem pay part or all of the bill: as many
+    // as the bill takes (the shop's "most of a bill" share), in whole steps.
+    if (loyaltyRedeem && loyaltyCfg) {
+      seedPayments = seedPayments.filter((p) => p?.id !== loyaltyRedeem.payId);
+      const { points: pts, value: ptsValue } = loyaltyPay(totals.total);
+      if (pts > 0) {
+        seedPayments.push({
+          id: loyaltyRedeem.payId, amount: ptsValue, date: details.invoiceDate,
+          mode: 'loyalty-points', source: 'loyalty', note: `${pts} ${String(loyaltyCfg.pointName || 'points').toLowerCase()} redeemed`,
+          recordedAt: new Date().toISOString(),
+        });
+      }
+    }
     // Paid / Unpaid from the form: rebuilds only the entries the form made.
     // Quotations, challans, credit notes etc. take no payment here.
     seedPayments = applyFormPayment(seedPayments,
@@ -2289,8 +2367,9 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
     // The number this bill actually ended up under: the 409 retry below can
     // move it, and the recurring template + callers must use the real one.
     let savedNumber = bill.id;
+    if (loyaltyRedeem && !loyaltyRedeem.off && bill.data) bill.data.loyaltyTicket = loyaltyRedeem.ticket;
     try {
-      await saveBill(bill, { overwrite: shouldOverwrite });
+      noteLoyalty((await saveBill(bill, { overwrite: shouldOverwrite }))?.loyalty);
       // v1.10.24 — Follow-up: write the `credit-transferred-out` entries
       // to each source overpaid bill. Sequential so a failure on any one
       // stops the chain (rare — same origin, same server, right after we
@@ -2367,6 +2446,12 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
       hasBeenSaved.current = true;
       isDirty.current = false; // v1.10.22 — successful save clears dirty flag
     } catch (err) {
+      // The points part was refused (approval gone, not enough points): the
+      // bill was not saved. Say why; the clerk can drop the points and save.
+      if (err?.status === 422 && err?.body?.error === 'loyalty') {
+        toast(err.body.message || 'The points on this bill were refused.', 'error', 8000);
+        return null;
+      }
       if (err?.status === 409 && renameFrom) {
         toast(`Invoice number ${bill.id} is already used by another invoice. This invoice is still saved as ${renameFrom}.`, 'error');
         return null;
@@ -2396,7 +2481,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
               nextNum = await getNextInvoiceNumber(prefix, { explicitPrefix: !!overridePrefix, invoiceType, businessKey: businessKeyOf(profile), invoiceDate: details.invoiceDate });
               const retryBill = { ...bill, id: nextNum, invoiceNumber: nextNum };
               retryBill.data = { ...retryBill.data, details: { ...retryBill.data.details, invoiceNumber: nextNum } };
-              await saveBill(retryBill, { overwrite: false });
+              noteLoyalty((await saveBill(retryBill, { overwrite: false }))?.loyalty);
               success = true;
               savedNumber = nextNum;
               // Push the new number back into the form so the preview + any
@@ -3698,6 +3783,42 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
     setPayAsk({ print });
   };
 
+  // The points box on the printed bill (Loyalty › On the printed bill).
+  const loyaltyPrint = loyaltyCfg && loyaltyApplied?.phone && (loyaltyApplied.earned > 0 || loyaltyApplied.redeemed > 0) ? {
+    programName: loyaltyCfg.programName, pointName: loyaltyCfg.pointName, show: loyaltyCfg.bill || {},
+    earned: loyaltyApplied.earned, slabName: loyaltyApplied.slabName, redeemed: loyaltyApplied.redeemed, redeemValue: loyaltyApplied.redeemValue,
+    balance: loyaltyApplied.balance ?? (loyaltyInfo?.phone === loyaltyApplied.phone ? loyaltyInfo.balance : null),
+    balanceValue: loyaltyApplied.balanceValue ?? (loyaltyInfo?.phone === loyaltyApplied.phone ? loyaltyInfo.value : null),
+  } : null;
+  // Under the phone number: the customer's points, and points being redeemed.
+  const loyaltyNow = loyaltyPay(totals.total);
+  const loyaltyWord = String(loyaltyCfg?.pointName || 'Points').toLowerCase();
+  const loyaltyBox = (loyaltyPhone && loyaltyInfo?.phone === loyaltyPhone) || (loyaltyRedeem && !loyaltyRedeem.off) ? (
+    <div className="loyalty-hint" data-loyalty-hint="" style={{ fontSize: '0.8rem', marginTop: 4, display: 'flex', flexDirection: 'column', gap: 3 }}>
+      {loyaltyPhone && loyaltyInfo?.phone === loyaltyPhone && (
+        <span style={{ color: 'var(--text-muted)' }}>
+          {loyaltyCfg?.programName || 'Rewards'}: <b style={{ color: 'var(--text-primary, inherit)' }}>{loyaltyInfo.balance ?? 0} {loyaltyWord}</b>
+          {loyaltyInfo.value ? ` (₹${loyaltyInfo.value})` : ''}
+          {loyaltyInfo.nextExpiry?.points ? ` · ${loyaltyInfo.nextExpiry.points} expire ${String(loyaltyInfo.nextExpiry.date).split('-').reverse().join('-')}` : ''}
+        </span>
+      )}
+      {loyaltyRedeem && !loyaltyRedeem.off && (
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '3px 8px', borderRadius: 6, background: 'rgba(22,163,74,0.1)', color: '#15803d' }}>
+          {loyaltyRedeem.choice === 'discount' ? 'Discount' : 'Goods'} with points: <b>{loyaltyNow.points} {loyaltyWord} = ₹{loyaltyNow.value}</b>
+          {loyaltyNow.points < loyaltyRedeem.points && <span style={{ color: 'var(--text-muted)' }}>({loyaltyRedeem.points} approved{loyaltyNow.points ? '' : ': add items'})</span>}
+          {!readOnlyDoc && (
+            <button type="button" className="btn-link" style={{ marginLeft: 'auto', fontSize: '0.78rem', color: '#dc2626', background: 'none', border: 0, cursor: 'pointer' }}
+              onClick={() => {
+                cancelLoyaltyRedeem(loyaltyRedeem.ticket).catch(() => { /* it expires anyway */ });
+                setLoyaltyRedeem((r) => ({ ...r, off: true }));
+                isDirty.current = true;
+              }}>Don&apos;t use points</button>
+          )}
+        </span>
+      )}
+    </div>
+  ) : null;
+
   const directPrint = async () => {
     if (!printRef.current) return;
     // v1.10.58 (#47) — same gate as Save: printing persists the bill and
@@ -4666,6 +4787,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
               onSavePrint={() => askPayment(true)}
               attendedBy={details.attendedBy || ''}
               onAttendedByChange={(v) => setDetails(prev => ({ ...prev, attendedBy: v }))}
+              loyaltyNote={loyaltyBox}
               staffNames={staffNames}
               saving={saving}
               shop={profile}
@@ -4679,7 +4801,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
             />
           )}
           {saleEntry && payAsk && (
-            <SePayDialog total={totals.total} print={payAsk.print}
+            <SePayDialog total={Math.max(0, (Number(totals.total) || 0) - loyaltyNow.value)} print={payAsk.print}
               info={(() => {
                 // A new bill nobody set a payment on opens as Paid, in the mode
                 // used last (a counter sale); a saved bill keeps its own.
@@ -4851,6 +4973,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
                 <input id="client-phone" type="tel" className="form-input" value={client.phone || ''}
                   onChange={(e) => setClient({ ...client, phone: e.target.value })}
                   placeholder="e.g. +91 98765 43210" />
+                {loyaltyBox}
               </div>
               <div className="form-group">
                 <label className="form-label" htmlFor="attended-by">Attended By <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(optional)</span></label>
@@ -5692,7 +5815,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
               <InvoicePreview ref={printRef} profile={profile} client={client} details={details}
                 items={billItems} totals={totals} invoiceType={invoiceType} customTerms={customTerms}
                 customNotes={customNotes} extraSections={extraSections} options={invoiceOptions}
-                cancelled={editingBill?.status === 'cancelled'} einvoice={einvoice} />
+                cancelled={editingBill?.status === 'cancelled'} einvoice={einvoice} loyalty={loyaltyPrint} />
             </div>
           </div>
         </div>
@@ -5719,6 +5842,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
         onDownloadPdf={generatePDF}
         cancelled={editingBill?.status === 'cancelled'}
         einvoice={einvoice}
+        loyalty={loyaltyPrint}
         profile={profile}
         client={client}
         details={details}

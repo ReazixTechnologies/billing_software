@@ -1,7 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Users, Search, FileText, ChevronDown, ChevronUp, Trash2, X, MessageCircle, Mail, Plus, Edit3, Copy, Upload, Download } from 'lucide-react';
 import HelpButton from './HelpButton';
-import { getAllClients, getAllBills, deleteClient, saveClient, deleteBill, saveBill, getProfile, deleteReceipt, applyStockChanges, trashSavedPdf } from '../store';
+import { getAllClients, getAllBills, deleteClient, saveClient, deleteBill, saveBill, getProfile, deleteReceipt, applyStockChanges, trashSavedPdf, getLoyaltySettings, getLoyaltyCustomers } from '../store';
+import ClientLoyaltyPanel from './ClientLoyaltyPanel';
+import { cleanPhone } from '../utils/loyalty';
 import { formatCurrency, INVOICE_TYPES, markPaidPatch, markUnpaidPatch, salesSign, countsAsSales, isCancelledBill, amountDue, localToday, parseLocalDate, appliedStock, stockDelta } from '../utils';
 import { getPrintSettings } from '../utils/printSettings';
 import { openWhatsAppShare } from '../utils/share';
@@ -37,7 +39,7 @@ const STATUS_COLORS = {
   cancelled: { label: 'Cancelled', color: '#64748b', bg: '#f1f5f9' },
 };
 
-export default function ClientsView({ onEdit, onDuplicate, onNew }) {
+export default function ClientsView({ onEdit, onDuplicate, onNew, onRedeem }) {
   const [clients, setClients] = useState([]);
   const [bills, setBills] = useState([]);
   const [search, setSearch] = useState('');
@@ -46,6 +48,15 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
   const [modalClient, setModalClient] = useState(null);
   const [editingClientId, setEditingClientId] = useState(null);
   const [profileCountry, setProfileCountry] = useState('');
+  // Loyalty points (when switched on in Loyalty settings): balance by phone.
+  const [loyalty, setLoyalty] = useState(null);
+  const fetchLoyalty = () => getLoyaltySettings().then(async (r) => {
+    if (!r?.settings?.enabled) return null;
+    const list = await getLoyaltyCustomers();
+    return { settings: r.settings, pinSet: r.pinSet, byPhone: new Map(list.map((c) => [c.phone, c])) };
+  }).catch(() => null);
+  const loadLoyalty = () => fetchLoyalty().then(setLoyalty);
+  useEffect(() => { fetchLoyalty().then(setLoyalty); }, []);
 
   useEffect(() => {
     getProfile().then(p => { if (p?.country) setProfileCountry(p.country); }).catch(() => {});
@@ -758,6 +769,10 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
           {sortedClients.map(clientName => {
             const stats = getClientStats(clientName);
             const savedClient = clients.find(c => c.name === clientName);
+            // The phone on the client, else on their latest bill.
+            const clientPhone = loyalty ? cleanPhone(savedClient?.phone || (bills.filter((b) => b.clientName === clientName && b.data?.client?.phone)
+              .sort((a, b) => String(b.invoiceDate).localeCompare(String(a.invoiceDate)))[0]?.data?.client?.phone)) : '';
+            const pointsRow = clientPhone ? loyalty.byPhone.get(clientPhone) : null;
             const isExpanded = expandedClient === clientName;
             const clientBills = isExpanded ? getClientBills(clientName) : [];
 
@@ -779,6 +794,12 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
                     </div>
                   </div>
                   <div className="client-card-stats">
+                    {loyalty && clientPhone && (
+                      <div className="client-stat" title={`${loyalty.settings.programName}: ₹${pointsRow?.value || 0}`}>
+                        <span className="client-stat-label">{loyalty.settings.pointName}</span>
+                        <span className="client-stat-value" style={{ color: '#d97706' }}>{pointsRow?.balance || 0}</span>
+                      </div>
+                    )}
                     <div className="client-stat">
                       <span className="client-stat-label">Total</span>
                       <span className="client-stat-value">{formatCurrency(stats.total)}</span>
@@ -847,6 +868,11 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
                         </div>
                       );
                     })()}
+
+                    {loyalty && (
+                      <ClientLoyaltyPanel client={savedClient || { name: clientName, phone: clientPhone }} phone={clientPhone}
+                        settings={loyalty.settings} pinSet={loyalty.pinSet} onRedeem={onRedeem} onChanged={loadLoyalty} />
+                    )}
 
                     {/* Client details */}
                     {savedClient && (savedClient.address || savedClient.city || savedClient.email || savedClient.phone) && (

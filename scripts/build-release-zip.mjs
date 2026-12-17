@@ -157,7 +157,8 @@ copyFileSync(join(REPO_ROOT, 'src', 'utils', 'errorReport.js'), join(SYSTEM, 'sr
 copyFileSync(join(REPO_ROOT, 'src', 'utils', 'cashBook.js'), join(SYSTEM, 'src', 'utils', 'cashBook.js'));
 // Supplier payments are checked on save (#123): purchasePayments.js imports
 // purchaseOrders.js, which imports ../utils.js only.
-for (const f of ['purchasePayments.js', 'purchaseOrders.js']) {
+// Loyalty points and its WhatsApp messages: loyalty.js, whatsappOtp.js, whatsappPoints.js.
+for (const f of ['purchasePayments.js', 'purchaseOrders.js', 'loyalty.js', 'whatsappOtp.js', 'whatsappPoints.js']) {
   copyFileSync(join(REPO_ROOT, 'src', 'utils', f), join(SYSTEM, 'src', 'utils', f));
 }
 

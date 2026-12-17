@@ -4,22 +4,44 @@ All notable changes to **Reazix Billing Software** are listed here.
 
 ---
 
-## [1.0.12] - 2026-12-13
+## [2.0.1] - 2026-12-18
 
-**Much faster printing, and a discount on the whole bill.**
+**Loyalty points with WhatsApp messages, barcode labels, and much faster printing.**
 
 ### How to update
 
-**Current version:** 1.0.11  →  **New version:** 1.0.12
+**Current version:** 1.0.11  →  **New version:** 2.0.1
 
 Click **Update** in the app's menu. Your invoices and settings are kept.
 If the Update button is still there afterwards, close the app fully (or
 restart the PC) and open it again: the update is already installed.
+If the Update button does not work, download `Reazix-Billing.zip` from
+billing.reazix.com and open it over your current folder.
 
 ### New
 - **Total Discount** on the Sale Entry screen, under Bill Value (F8): take
   an amount or a percentage off the whole bill. It comes off after GST, so
   the GST on the bill stays the same.
+- **Loyalty points** (Settings → Features, off to start). Set points slabs once, for example a bill of ₹1,000 to ₹4,999 gets 100 to 150 points at random. Every part of a slab can be changed: fixed, random, percent or per-₹ points, rounding, a lucky bonus, bill types, payment modes, days, hours and customers. Slab sets with dates run festival offers. Also: limits, expiry, point value, and "Try a bill amount" and "Test with last month's bills" to see the cost first.
+- **Points on every bill** with a customer mobile number, added when the bill is saved, from the standard screen or Sale Entry. A message shows the points given and the new balance. Editing a bill never gives points twice. Cancelling or deleting a bill takes its points back, and a credit note that names the original bill takes back its share.
+- **Redeem in Clients.** Each customer shows their points, value, history and next expiry. **Redeem** sends a 6-digit OTP to the customer's WhatsApp; with the right code the customer chooses goods worth the points or a discount. A new bill then opens with the points on it as a payment, so GST stays on the full price. Points can also be changed by hand, with a reason.
+- **WhatsApp for the OTP** (Loyalty points → WhatsApp): connect the shop's own WhatsApp Business number, create Meta's OTP message and send a test. A code lasts 10 minutes, and 3 wrong tries lock that customer's redeeming for 30 minutes. The owner PIN can be chosen instead, or only for when the OTP cannot be sent.
+- **Automatic WhatsApp message after a bill**: the points earned and the balance, about a minute after the bill is last saved, once per bill. Messages wait when there is no internet, the bill list shows where each one stands, failed ones can be sent again, and a monthly limit caps the cost. A customer can be left out in Clients.
+- **On the printed bill**: points earned and the balance, on thermal and A4.
+- **Loyalty report**: points owed and their value, given, used, expired, by month, top customers, and every redemption and change by hand.
+- The points ledger is in the backup file and comes back on restore.
+- **Print barcode labels:** Products → **Labels**. Tick products, type how
+  many of each (or **Labels = stock**), choose a roll size for a label
+  printer (50 × 25, 38 × 25, 2 across on 80 mm, or your own size) or an
+  A4 sheet of 65, 48, 40 or 24 labels, and choose shop name, product name,
+  code and price (MRP / Price). See the labels before printing; print
+  straight to a chosen printer, or save a PDF. On a part-used sheet, skip
+  the labels already gone. The tag button on a product's row prints just
+  that product.
+- **A barcode for products with none:** **New** beside the Barcode box, or
+  **Give them barcodes** in the Labels window for every product at once.
+  Each gets its own 13-digit code starting 200 (the range kept for codes a
+  shop makes itself), so it never matches a real product's code.
 
 ### Better
 - **Save & Print is about five times faster** (about 20 seconds down to

@@ -16,7 +16,18 @@ import { purposeCodeText } from '../utils/purposeCodes';
 // instance renders with previewOnly=true so it doesn't create a
 // duplicate id on the page — HTML-invalid + could confuse getElementById
 // lookups.
-const InvoicePreview = React.forwardRef(({ profile: profileProp, client, details, items, totals, invoiceType = 'tax-invoice', customTerms, customNotes, extraSections = [], options = {}, previewOnly = false, cancelled = false, einvoice = null }, ref) => {
+const InvoicePreview = React.forwardRef(({ profile: profileProp, client, details, items, totals, invoiceType = 'tax-invoice', customTerms, customNotes, extraSections = [], options = {}, previewOnly = false, cancelled = false, einvoice = null, loyalty = null }, ref) => {
+  // Loyalty points on this bill (InvoiceGenerator › loyaltyPrint): what the
+  // shop chose to show in Loyalty › On the printed bill.
+  const loyaltyLines = (() => {
+    if (!loyalty) return [];
+    const w = String(loyalty.pointName || 'Points');
+    const out = [];
+    if (loyalty.redeemed > 0) out.push(`${w} used: ${loyalty.redeemed}${loyalty.redeemValue ? ` (Rs. ${loyalty.redeemValue})` : ''}`);
+    if (loyalty.show?.showEarned && loyalty.earned > 0) out.push(`${w} earned: ${loyalty.earned}${loyalty.show?.showSlab && loyalty.slabName ? ` (${loyalty.slabName})` : ''}`);
+    if (loyalty.show?.showBalance && loyalty.balance !== null && loyalty.balance !== undefined) out.push(`${w} balance: ${loyalty.balance}${loyalty.show?.showValue && loyalty.balanceValue ? ` = Rs. ${loyalty.balanceValue}` : ''}`);
+    return out;
+  })();
   // v1.10.76 - the business profile can still be loading on the first render
   // (a page refresh while editing an invoice), and reading a bank field from
   // null blanked the whole app. Empty until it arrives.
@@ -842,6 +853,13 @@ const InvoicePreview = React.forwardRef(({ profile: profileProp, client, details
           </div>
         )}
 
+        {loyaltyLines.length > 0 && (
+          <div data-loyalty-box="" style={{ padding: secPad, fontSize: '0.9em', textAlign: 'center', ...dashLine, fontWeight: baseWeight }}>
+            <div style={{ fontWeight: strongWeight }}>{cap(loyalty.programName || 'Rewards')}</div>
+            {loyaltyLines.map((l) => <div key={l}>{cap(l)}</div>)}
+          </div>
+        )}
+
         {showBankDetails && (account?.bankName || profile?.bankName) && (
           <div style={{ padding: secPad, fontSize: '0.9em', fontWeight: baseWeight, ...dashLine }}>
             <div style={{ fontWeight: strongWeight, textAlign: 'center', marginBottom: 3 }}>{cap('BANK DETAILS')}</div>
@@ -1315,6 +1333,12 @@ const InvoicePreview = React.forwardRef(({ profile: profileProp, client, details
                   <p style={{ margin: '0.25rem 0 0', color: '#475569' }}>{fmt(totals.total)}</p>
                 </div>
               </div>
+            </div>
+          )}
+          {loyaltyLines.length > 0 && (
+            <div data-loyalty-box="" style={{ marginTop: '1rem', padding: '0.5rem 0.75rem', border: '1px dashed #cbd5e1', borderRadius: 6, fontSize: '0.8em', maxWidth: 320 }}>
+              <h4 className="inv-section-label" style={{ marginBottom: 4 }}>{String(loyalty.programName || 'Rewards').toUpperCase()}</h4>
+              {loyaltyLines.map((l) => <div key={l}>{l}</div>)}
             </div>
           )}
         </div>

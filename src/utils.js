@@ -1923,6 +1923,9 @@ export const MENU_ITEMS = [
   { id: 'filing', label: 'GST returns', module: 'gstReturns', section: 'main', indiaOnly: true, help: 'GSTR-1 and GSTR-3B files, with a filing guide.' },
   { id: 'incometax', label: 'Income tax', module: 'incomeTax', section: 'main', indiaOnly: true, help: 'Old vs new regime calculator and bank statement import.' },
   { id: 'staff', label: 'Staff', module: 'staff', section: 'main', help: 'Your staff, and their commission on the sales they attended.' },
+  // Off until wanted: shows the Loyalty screen. Points start only when "Give
+  // points on bills" is ticked there (kept on the server, see LOYALTY_PLAN.md).
+  { id: 'loyalty', label: 'Loyalty points', module: 'loyalty', section: 'main', defaultOn: false, help: 'Points for customers on every bill, redeemed from Clients. Shows the Loyalty screen; switch points on inside it.' },
   { id: 'guide', label: 'User guide', module: 'guide', section: 'top', help: 'The ? button at the top right: opens the online help.' },
   { id: 'notifications', label: 'Notifications', module: 'notifications', section: 'top', help: 'Bell at the top right: overdue invoices, GST due dates and low stock.' },
   { id: 'lock', label: 'Lock app', module: null, section: 'top', help: 'Padlock at the top right, shown only when a PIN is set.' },
@@ -1938,7 +1941,7 @@ export const FEATURE_GROUPS = [
     id: 'menu',
     label: 'Menu',
     modules: MENU_ITEMS.filter(m => m.module).map(m => ({
-      id: m.module, label: m.label, help: m.help, core: !!m.core, indiaOnly: !!m.indiaOnly, defaultOn: true,
+      id: m.module, label: m.label, help: m.help, core: !!m.core, indiaOnly: !!m.indiaOnly, defaultOn: m.defaultOn !== false,
     })),
   },
   {

@@ -40,7 +40,7 @@ export default function SaleEntry({
   onItemChange, onPickProduct, onScan, onRemoveItem, onDoneItems,
   totals, onSave, onSavePrint, saving, shop, onMore, moreOpen,
   attendedBy = '', onAttendedByChange, staffNames = [], startAtDate = false,
-  billDiscount = '', billDiscountType = 'fixed', onBillDiscountChange, currencySymbol = '₹',
+  billDiscount = '', billDiscountType = 'fixed', onBillDiscountChange, currencySymbol = '₹', loyaltyNote = null,
 }) {
   const rootRef = useRef(null);
   const wrapRef = useRef(null);
@@ -330,6 +330,7 @@ export default function SaleEntry({
         </div>
         <div className="se-field"><span className="se-label">Mobile</span><span className="se-colon">:</span>
           <input ref={mobileRef} type="tel" className="se-input" value={client?.phone || ''} disabled={readOnly} aria-label="Party mobile" onKeyDown={onMobileKey} onChange={(e) => onClientChange({ phone: e.target.value })} /></div>
+        {loyaltyNote && <div className="se-field se-loyalty" style={{ gridColumn: '1 / -1' }}>{loyaltyNote}</div>}
         <div className="se-field"><span className="se-label">GSTIN</span><span className="se-colon">:</span>
           <input ref={gstinRef} type="text" className="se-input" value={client?.gstin || ''} disabled={readOnly} aria-label="Party GSTIN" maxLength={15} onKeyDown={onToLinesKey} onChange={(e) => onClientChange({ gstin: e.target.value.toUpperCase() })} /></div>
         <div className="se-field"><span className="se-label">Attended by</span><span className="se-colon">:</span>
