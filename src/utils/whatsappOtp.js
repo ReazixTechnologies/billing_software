@@ -128,8 +128,8 @@ export const metaErrorText = (status, body) => {
   const e = body?.error || {};
   const code = Number(e.code) || 0;
   if (code === 190 || status === 401) return 'WhatsApp did not accept the access token (wrong or expired). Paste a new one in Loyalty points › WhatsApp.';
-  if (code === 132001) return 'The OTP message template is not approved yet, or its name or language is different. Check it in Loyalty points › WhatsApp.';
-  if (code === 132015 || code === 132016) return 'Meta has paused or switched off the OTP message template. Check it in WhatsApp Manager.';
+  if (code === 132001) return 'This message is not approved by Meta yet, or its name or language is different. Check it in Loyalty points › WhatsApp.';
+  if (code === 132015 || code === 132016) return 'Meta has paused or switched off this message. Check it in WhatsApp Manager.';
   if (code === 131026) return 'The message could not reach this number. Check that the customer has WhatsApp on it.';
   if (code === 131030) return 'This is a Meta test number: add the customer\'s number to its allowed list first.';
   if (code === 131042) return 'WhatsApp needs a payment method on your WhatsApp Business account.';
@@ -139,7 +139,18 @@ export const metaErrorText = (status, body) => {
   return said ? `WhatsApp said: ${said}` : `WhatsApp answered with an error (${status}).`;
 };
 
-// One call to Meta. Returns the answer, or throws an Error with a message to show.
+// What a failure means for a queue: 'setup' stops every message until the shop
+// fixes it, 'retry' may work later, 'final' is about this one message.
+export const metaErrorKind = (status, body) => {
+  const code = Number(body?.error?.code) || 0;
+  if ([190, 10, 132001, 132015, 132016, 131042].includes(code) || (code >= 200 && code < 300) || status === 401) return 'setup';
+  if (status >= 500 || status === 429 || [130429, 80007, 131056, 131000, 131016, 4, 2, 1].includes(code)) return 'retry';
+  return 'final';
+};
+const metaError = (message, kind) => Object.assign(new Error(message), { kind });
+
+// One call to Meta. Returns the answer, or throws an Error with a message to
+// show and a kind ('network', or as in metaErrorKind).
 export async function callMeta(pathAndQuery, { token, body, base = GRAPH_URL, timeoutMs = 15000 }) {
   let res;
   try {
@@ -149,11 +160,12 @@ export async function callMeta(pathAndQuery, { token, body, base = GRAPH_URL, ti
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(timeoutMs),
     });
-  } catch {
-    throw new Error('Could not reach WhatsApp. Check the internet connection and try again.');
+  } catch (err) {
+    // A timeout may still have been delivered, so it uses up a try.
+    throw metaError('Could not reach WhatsApp. Check the internet connection and try again.', err?.name === 'TimeoutError' ? 'retry' : 'network');
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok || data?.error) throw new Error(metaErrorText(res.status, data));
+  if (!res.ok || data?.error) throw metaError(metaErrorText(res.status, data), metaErrorKind(res.status, data));
   return data || {};
 }
 

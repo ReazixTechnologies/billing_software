@@ -4,7 +4,7 @@
 // points, or a discount on what the customer buys. The bill's save uses them.
 import { useEffect, useState } from 'react';
 import { Award, Gift, MessageCircle, Percent, PlusCircle, X } from 'lucide-react';
-import { getLoyaltyCustomer, approveLoyaltyRedeem, sendLoyaltyOtp, verifyLoyaltyOtp, adjustLoyaltyPoints } from '../store';
+import { getLoyaltyCustomer, approveLoyaltyRedeem, sendLoyaltyOtp, verifyLoyaltyOtp, adjustLoyaltyPoints, setPointsMessagesOff } from '../store';
 import { cleanPhone, redeemCheck, pointsValue } from '../utils/loyalty';
 import { toast } from './Toast';
 import HelpButton from './HelpButton';
@@ -214,6 +214,16 @@ export default function ClientLoyaltyPanel({ client, phone: phoneIn, settings, p
         <button type="button" className="btn btn-primary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }} disabled={!canRedeem}
           title={canRedeem ? `Use ${word} on a new bill` : `Needs at least ${settings.redeem.min} ${word}`} onClick={() => setAsk('redeem')}><Gift size={14} /> Redeem</button>
       </div>
+      {settings.messages.earn && (
+        <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', marginTop: 6, cursor: 'pointer' }} className="text-muted">
+          <input type="checkbox" checked={!info.messagesOff} onChange={(e) => {
+            const off = !e.target.checked;
+            const show = (v) => setInfo((x) => ({ ...x, messagesOff: v }));
+            show(off);
+            setPointsMessagesOff(phone, off).catch((err) => { show(!off); toast(errText(err, 'Could not save this'), 'error'); });
+          }} /> Send {word} messages on WhatsApp
+        </label>
+      )}
       {info.entries.length > 0 && (
         <table className="data-table" style={{ marginTop: '0.5rem', marginBottom: 0, fontSize: '0.8rem' }}>
           <thead><tr><th>Date</th><th>What</th><th>Bill</th><th style={{ textAlign: 'right' }}>{settings.pointName}</th><th>Note</th></tr></thead>

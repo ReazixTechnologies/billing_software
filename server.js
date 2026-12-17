@@ -17,7 +17,8 @@ import { fileURLToPath } from 'url';
 import { redact } from './src/utils/errorReport.js';
 import { validateCashEntry, cleanCashEntry } from './src/utils/cashBook.js';
 import { validatePurchasePayments } from './src/utils/purchasePayments.js';
-import { reconcileBill, normalizeLoyaltySettings, validateLoyaltySettings, balanceOf, cleanPhone, redeemCheck, pointsValue } from './src/utils/loyalty.js';
+import { pointsTemplate, pointsValues, pointsMessage, shouldQueue, afterFailure, monthSpend, overLimit, SETTLE_MS, MAX_AGE_MS } from './src/utils/whatsappPoints.js';
+import { billState, reconcileBill, normalizeLoyaltySettings, validateLoyaltySettings, balanceOf, cleanPhone, redeemCheck, pointsValue } from './src/utils/loyalty.js';
 import { createOtpStore, otpMessage, otpTemplate, callMeta, lockText, unlockText, maskPhone, OTP_MINUTES, OTP_RULES, GRAPH_URL } from './src/utils/whatsappOtp.js';
 import { templateTotals, clientYearToDate, nextCounterValue, startFor, numberSeriesFor, counterKeyFor, formatDocNumber, businessKeyOf, getFinancialYearLabel, INVOICE_TYPES } from './src/utils.js';
 
@@ -108,7 +109,7 @@ app.use((req, res, next) => {
 });
 
 // Ensure data directory and sub-directories exist
-const DIRS = ['bills', 'clients', 'templates', 'products', 'expenses', 'recurring', 'receipts', 'profiles', 'purchases', 'productions', 'purchase-orders', 'cash-book', 'loyalty-ledger', 'loyalty-history'];
+const DIRS = ['bills', 'clients', 'templates', 'products', 'expenses', 'recurring', 'receipts', 'profiles', 'purchases', 'productions', 'purchase-orders', 'cash-book', 'loyalty-ledger', 'loyalty-history', 'loyalty-outbox'];
 // v1.10.83 - a data folder the app may not write to (inside Program Files, a
 // read-only drive, antivirus "controlled folder access") or a full disk used
 // to crash here with a raw stack trace the launcher never showed. Say it in
@@ -455,15 +456,21 @@ app.post('/api/bills', (req, res) => {
   // written. Refused (nothing written) only when points are used on the bill
   // without an approved redemption.
   let loyalty = null;
+  let newEarn = false;
+  const isNewBill = !fs.existsSync(filePath);
   try {
     const r = applyLoyalty(bill);
     if (r.error) return res.status(422).json({ error: 'loyalty', message: r.error });
     loyalty = r.summary;
+    newEarn = !!r.newEarn;
   } catch (err) {
     // Points must never stop a sale: the bill saves, the next save retries.
     logLoyaltyError('bill-save', err);
   }
   writeJSON(filePath, bill);
+  try {
+    if (queuePointsMessage(bill, { isNewBill, newEarn, phone: loyalty?.phone }) && loyalty) loyalty.messageQueued = true;
+  } catch (err) { logLoyaltyError('queue-message', err); }
   res.json({ success: true, ...(loyalty ? { loyalty } : {}) });
 });
 
@@ -520,6 +527,8 @@ app.delete('/api/bills/:id', (req, res) => {
   }
   // Loyalty: a deleted bill gives back its points (and the points used on it).
   try { applyLoyalty(readJSON(filePath, null), { removed: true }); } catch (err) { logLoyaltyError('bill-delete', err); }
+  // Its message goes too, so a new bill with this number gets its own.
+  dropMessage(req.params.id);
   if (req.query.permanent === '1') {
     try { fs.unlinkSync(filePath); } catch { /* ignore */ }
     invalidateCache('bills');
@@ -619,6 +628,8 @@ function applyLoyalty(bill, { removed = false, restore = false } = {}) {
   const phone = r.applied.phone;
   const after = phone ? balanceOf(ledgerFor(ledger.concat(r.entries), phone), todayYmd(), settings) : null;
   return {
+    // The bill's first points for this customer (not a change to them).
+    newEarn: !!phone && r.applied.earned > 0 && !((billState(ledger, bill.id).byPhone[phone]?.earn || 0) > 0),
     summary: {
       ...r.applied,
       balance: after ? after.balance : null,
@@ -699,7 +710,7 @@ app.get('/api/loyalty/customer', (req, res) => {
   const mine = ledgerFor(readAllFromDir(LOYALTY_LEDGER), phone);
   const b = balanceOf(mine, todayYmd(), settings);
   const entries = [...mine].sort((a, c) => String(c.at).localeCompare(String(a.at)));
-  res.json({ phone, ...b, value: pointsValue(b.balance, settings), entries });
+  res.json({ phone, ...b, value: pointsValue(b.balance, settings), entries, messagesOff: noMessagesTo().includes(phone) });
 });
 
 // Add or remove points by hand: a reason is required, and the owner approves.
@@ -750,12 +761,12 @@ const whatsappKey = (make) => {
 const whatsappConfig = () => {
   const c = readJSON(WHATSAPP_PATH, null) || {};
   const key = c.token ? whatsappKey(false) : null;
-  return { templateName: 'reazix_redeem_otp', language: 'en', phoneNumberId: '', businessId: '', number: '', name: '', ...c, token: key ? unlockText(c.token, key) : '', tokenSaved: !!c.token };
+  return { templateName: 'reazix_redeem_otp', pointsTemplateName: 'reazix_points_earned', language: 'en', phoneNumberId: '', businessId: '', number: '', name: '', ...c, token: key ? unlockText(c.token, key) : '', tokenSaved: !!c.token };
 };
 const whatsappStatus = () => {
   const { token, tokenSaved, ...c } = whatsappConfig();
   return {
-    phoneNumberId: c.phoneNumberId, businessId: c.businessId, templateName: c.templateName, language: c.language, number: c.number, name: c.name,
+    phoneNumberId: c.phoneNumberId, businessId: c.businessId, templateName: c.templateName, pointsTemplateName: c.pointsTemplateName, language: c.language, number: c.number, name: c.name,
     connected: !!(token && c.phoneNumberId), testMode: WHATSAPP_TEST,
     // Moved to another PC or user: the key stayed behind.
     tokenLost: tokenSaved && !token,
@@ -767,7 +778,153 @@ async function sendWhatsappOtp(phone, code) {
   const c = whatsappConfig();
   if (!c.token || !c.phoneNumberId) throw new Error(NOT_CONNECTED);
   await callMeta(`${c.phoneNumberId}/messages`, { token: c.token, base: WHATSAPP_URL, body: otpMessage(c, phone, code) });
+  countMessage('otp');
 }
+
+// Messages sent, by month: { "2026-12": { points, otp } }, for the cost estimate.
+const WHATSAPP_USAGE_PATH = path.join(DATA_DIR, 'whatsapp-usage.json');
+const monthUsage = () => readJSON(WHATSAPP_USAGE_PATH, {})?.[todayYmd().slice(0, 7)] || { points: 0, otp: 0 };
+function countMessage(kind) {
+  const all = readJSON(WHATSAPP_USAGE_PATH, {}) || {};
+  const month = todayYmd().slice(0, 7);
+  const row = { points: 0, otp: 0, ...(all[month] || {}) };
+  row[kind] += 1;
+  writeJSON(WHATSAPP_USAGE_PATH, { ...all, [month]: row });
+}
+
+// ---- The "points earned" message after a bill (rules in whatsappPoints.js) ----
+// data/loyalty-outbox: one file per bill, { id, billId, invoiceNumber, phone,
+// name, status, queuedAt, sendAfter, tries, error, sentAt, points }. status:
+// waiting, sending, sent, failed, skipped. The text is made when it is sent,
+// so it has the bill's last points and the balance at that moment.
+const LOYALTY_OUTBOX = 'loyalty-outbox';
+const NO_MESSAGES_KEY = 'loyaltyNoMessages'; // meta.json: phones that asked for none
+const messagePath = (billId) => path.join(DATA_DIR, LOYALTY_OUTBOX, safeFileName(billId) + '.json');
+const saveMessage = (m) => {
+  writeJSON(messagePath(m.billId), m);
+  if (m.status === 'waiting') waitingMessages.add(m.billId); else waitingMessages.delete(m.billId);
+};
+const noMessagesTo = () => { const v = readJSON(META_PATH, {})[NO_MESSAGES_KEY]; return Array.isArray(v) ? v : []; };
+const dayBefore = () => { const d = new Date(); d.setDate(d.getDate() - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+// Bills with a waiting message, so the timer reads only those files.
+const waitingMessages = new Set();
+for (const m of readAllFromDir(LOYALTY_OUTBOX)) {
+  if (m.status === 'sending') saveMessage({ ...m, status: 'failed', error: 'The app closed while sending this, so it may have arrived.' });
+  else if (m.status === 'waiting') waitingMessages.add(m.billId);
+}
+
+function dropMessage(billId) {
+  waitingMessages.delete(billId);
+  try { deleteFile(messagePath(billId)); } catch { /* nothing to drop */ }
+}
+
+// After a bill is saved. True when its message is now waiting for the first time.
+function queuePointsMessage(bill, { isNewBill, newEarn, phone }) {
+  if (!newEarn && !waitingMessages.has(bill.id)) return false;
+  const item = readJSON(messagePath(bill.id), null);
+  const now = Date.now();
+  const st = whatsappStatus();
+  const go = shouldQueue({
+    settings: loyaltySettings(), ready: st.connected || st.testMode, optedOut: noMessagesTo().includes(phone), newEarn, isNewBill,
+    billDate: bill.invoiceDate || bill.data?.details?.invoiceDate, yesterday: dayBefore(), item, phone,
+  });
+  if (go) {
+    saveMessage({
+      id: bill.id, billId: bill.id, invoiceNumber: bill.invoiceNumber || bill.id, phone, name: bill.data?.client?.name || bill.clientName || '',
+      status: 'waiting', queuedAt: now, sendAfter: now + SETTLE_MS, tries: 0, error: '',
+    });
+    return true;
+  }
+  // Still being changed: wait until it is left alone.
+  if (item?.status === 'waiting' && !item.tries && !item.error) saveMessage({ ...item, sendAfter: now + SETTLE_MS });
+  return false;
+}
+
+// Why nothing is going out now ('' = messages are going).
+function messagesHeld(settings) {
+  if (!settings.enabled || !settings.messages.earn) return 'Points messages are switched off in Loyalty settings.';
+  if (WHATSAPP_TEST) return '';
+  if (!whatsappStatus().connected) return NOT_CONNECTED;
+  if (readJSON(LOCAL_PREFS_PATH, {}).gst_offlineMode === '1') return 'Offline mode is on. Messages go when it is switched off.';
+  if (overLimit(monthUsage(), settings)) return 'This month\'s limit is reached. Raise it in Loyalty settings to send more.';
+  return '';
+}
+
+let sendingMessages = false;
+async function sendWaitingMessages() {
+  if (sendingMessages || !waitingMessages.size) return;
+  sendingMessages = true;
+  try {
+    const due = [...waitingMessages].map((id) => readJSON(messagePath(id), null)).filter((m) => m?.status === 'waiting' && m.sendAfter <= Date.now())
+      .sort((a, b) => a.queuedAt - b.queuedAt);
+    for (const m of due) {
+      const settings = loyaltySettings();
+      if (Date.now() - m.queuedAt > MAX_AGE_MS) { saveMessage({ ...m, status: 'failed', error: `Waited more than 2 days. ${m.error || messagesHeld(settings)}`.trim() }); continue; }
+      if (noMessagesTo().includes(m.phone)) { saveMessage({ ...m, status: 'skipped', error: 'The customer asked for no messages.' }); continue; }
+      if (messagesHeld(settings)) break;
+      const bill = readJSON(path.join(DATA_DIR, 'bills', safeFileName(m.billId) + '.json'), null);
+      const ledger = readAllFromDir(LOYALTY_LEDGER);
+      const points = billState(ledger, m.billId).byPhone[m.phone]?.earn || 0;
+      // Deleted, cancelled, or changed to earn nothing (or for someone else).
+      if (!bill || points <= 0) { dropMessage(m.billId); continue; }
+      const { balance } = balanceOf(ledgerFor(ledger, m.phone), todayYmd(), settings);
+      const shop = bill.data?.profile?.businessName || readJSON(PROFILE_PATH, {})?.businessName;
+      const values = pointsValues({ bill, shop, earned: points, balance, settings });
+      saveMessage({ ...m, status: 'sending', points });
+      try {
+        await sendPointsMessage(m.phone, values);
+        saveMessage({ ...m, status: 'sent', points, error: '', sentAt: new Date().toISOString(), ...(WHATSAPP_TEST ? { test: true, text: values } : {}) });
+      } catch (err) {
+        const kind = err.kind || 'setup';
+        saveMessage(afterFailure({ ...m, points }, kind, err.message, Date.now()));
+        if (kind === 'network' || kind === 'setup') break;
+      }
+    }
+  } catch (err) { logLoyaltyError('send-messages', err); } finally { sendingMessages = false; }
+}
+setInterval(sendWaitingMessages, 10 * 1000);
+
+async function sendPointsMessage(phone, values) {
+  if (WHATSAPP_TEST) return;
+  const c = whatsappConfig();
+  if (!c.token || !c.phoneNumberId) throw new Error(NOT_CONNECTED);
+  await callMeta(`${c.phoneNumberId}/messages`, { token: c.token, base: WHATSAPP_URL, body: pointsMessage(c, phone, values) });
+  countMessage('points');
+}
+
+app.get('/api/loyalty/messages', (req, res) => {
+  const settings = loyaltySettings();
+  const usage = monthUsage();
+  const all = [...readAllFromDir(LOYALTY_OUTBOX)].sort((a, b) => b.queuedAt - a.queuedAt);
+  res.json({
+    held: messagesHeld(settings), waiting: waitingMessages.size, usage, spent: monthSpend(usage, settings), limit: settings.messages.monthlyLimit,
+    list: all.slice(0, 100),
+  });
+});
+
+// For the bill list: { billId: { status, error } }.
+app.get('/api/loyalty/messages/by-bill', (req, res) => {
+  res.json(Object.fromEntries(readAllFromDir(LOYALTY_OUTBOX).map((m) => [m.billId, { status: m.status, error: m.error || '' }])));
+});
+
+app.post('/api/loyalty/messages/again', (req, res) => {
+  const m = readJSON(messagePath(String(req.body?.billId || '')), null);
+  if (m?.status !== 'failed') return res.status(400).json({ ok: false, message: 'This message is not waiting to be sent again.' });
+  saveMessage({ ...m, status: 'waiting', tries: 0, error: '', queuedAt: Date.now(), sendAfter: Date.now() });
+  sendWaitingMessages();
+  return res.json({ ok: true });
+});
+
+// A customer who wants no points messages (OTPs still go: they ask for those).
+app.post('/api/loyalty/messages/opt-out', (req, res) => {
+  const phone = cleanPhone(req.body?.phone);
+  if (!phone) return res.status(400).json({ ok: false, message: 'This customer has no mobile number.' });
+  const meta = readJSON(META_PATH, {});
+  const rest = noMessagesTo().filter((p) => p !== phone);
+  meta[NO_MESSAGES_KEY] = req.body?.off ? [...rest, phone] : rest;
+  writeJSON(META_PATH, meta);
+  return res.json({ ok: true, off: !!req.body?.off });
+});
 
 // Saved only when Meta accepts the number and token. A blank token keeps the saved one.
 app.post('/api/whatsapp/settings', async (req, res) => {
@@ -776,12 +933,12 @@ app.post('/api/whatsapp/settings', async (req, res) => {
   const text = (v) => String(v ?? '').trim();
   const next = {
     phoneNumberId: text(b.phoneNumberId), businessId: text(b.businessId),
-    templateName: text(b.templateName) || 'reazix_redeem_otp', language: text(b.language) || 'en',
+    templateName: text(b.templateName) || 'reazix_redeem_otp', pointsTemplateName: text(b.pointsTemplateName) || 'reazix_points_earned', language: text(b.language) || 'en',
   };
   const token = text(b.token) || old.token;
   const bad = !/^\d{5,30}$/.test(next.phoneNumberId) ? 'The Phone number ID is a long number from Meta (not the phone number itself).'
     : next.businessId && !/^\d{5,30}$/.test(next.businessId) ? 'The WhatsApp Business Account ID is a long number from Meta.'
-      : !/^[a-z0-9_]{1,512}$/.test(next.templateName) ? 'The template name can have small letters, numbers and _ only.'
+      : ![next.templateName, next.pointsTemplateName].every((n) => /^[a-z0-9_]{1,512}$/.test(n)) ? 'A message name can have small letters, numbers and _ only.'
         : !/^[a-z]{2,3}(_[A-Za-z]{2,4})?$/.test(next.language) ? 'The template language is a code, like en, en_US or hi.'
           : !token || /\s/.test(token) ? 'Paste the access token.' : '';
   if (bad) return res.status(400).json({ ok: false, message: bad });
@@ -799,13 +956,15 @@ app.delete('/api/whatsapp/settings', (req, res) => {
   res.json({ ok: true, whatsapp: whatsappStatus() });
 });
 
-// The OTP message template at Meta: its status, or (POST) sent for approval.
+// A message template at Meta (kind: otp or points): its status, or (POST) sent for approval.
+const templateNameOf = (c, kind) => (kind === 'points' ? c.pointsTemplateName : c.templateName);
 app.get('/api/whatsapp/template', async (req, res) => {
   const c = whatsappConfig();
   if (!c.token || !c.businessId) return res.status(400).json({ ok: false, message: 'Save the WhatsApp Business Account ID and access token first.' });
+  const name = templateNameOf(c, req.query.kind);
   try {
-    const r = await callMeta(`${c.businessId}/message_templates?name=${encodeURIComponent(c.templateName)}&fields=name,language,status,category,rejected_reason`, { token: c.token, base: WHATSAPP_URL });
-    const t = (r.data || []).find((x) => x.name === c.templateName && x.language === c.language);
+    const r = await callMeta(`${c.businessId}/message_templates?name=${encodeURIComponent(name)}&fields=name,language,status,category,rejected_reason`, { token: c.token, base: WHATSAPP_URL });
+    const t = (r.data || []).find((x) => x.name === name && x.language === c.language);
     return res.json({ ok: true, status: t ? String(t.status || '') : 'NONE', category: t?.category || '', reason: t?.rejected_reason || '' });
   } catch (err) {
     return res.status(400).json({ ok: false, message: err.message });
@@ -815,20 +974,22 @@ app.get('/api/whatsapp/template', async (req, res) => {
 app.post('/api/whatsapp/template', async (req, res) => {
   const c = whatsappConfig();
   if (!c.token || !c.businessId) return res.status(400).json({ ok: false, message: 'Save the WhatsApp Business Account ID and access token first.' });
+  const body = req.body?.kind === 'points' ? pointsTemplate(c) : otpTemplate(c);
+  if (!body) return res.status(400).json({ ok: false, message: 'The points message is ready in English (en) and Hindi (hi) only. For another language, make it in WhatsApp Manager.' });
   try {
-    const r = await callMeta(`${c.businessId}/message_templates`, { token: c.token, base: WHATSAPP_URL, body: otpTemplate(c) });
-    return res.json({ ok: true, status: String(r.status || 'PENDING') });
+    const r = await callMeta(`${c.businessId}/message_templates`, { token: c.token, base: WHATSAPP_URL, body });
+    return res.json({ ok: true, status: String(r.status || 'PENDING'), category: r.category || '' });
   } catch (err) {
     return res.status(400).json({ ok: false, message: err.message });
   }
 });
 
-// A sample code to the owner's own phone. It approves nothing.
+// A sample message to the owner's own phone. The sample code approves nothing.
 app.post('/api/whatsapp/test', async (req, res) => {
   const phone = cleanPhone(req.body?.phone);
   if (!phone) return res.status(400).json({ ok: false, message: 'Type a mobile number to send the test to.' });
   try {
-    await sendWhatsappOtp(phone, '123456');
+    if (req.body?.kind === 'points') await sendPointsMessage(phone); else await sendWhatsappOtp(phone, '123456');
     return res.json({ ok: true, testMode: WHATSAPP_TEST });
   } catch (err) {
     return res.status(400).json({ ok: false, message: err.message });
@@ -2508,6 +2669,9 @@ app.use(express.static(distPath, { fallthrough: true })); // fallthrough = ok if
 // and return 404. Bug discovered by smoke test after v1.9.5 shipped.
 // ============================================================
 const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+// The message queue and its count stay out: a restored queue would send old
+// messages to customers a second time.
+const NOT_BACKED_UP = ['backups', 'errors.log', 'port.txt', 'loyalty-outbox', 'whatsapp-usage.json'];
 const BILL_TRASH_DIR = path.join(DATA_DIR, 'trash');
 function ensureDir(p) { if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true }); }
 
@@ -2634,7 +2798,7 @@ function runDailyBackup() {
       // Previously excluded → users restoring last week's backup lost every
       // bill they'd trashed since, breaking the 30-day soft-delete promise.
       // We still skip `backups` (no recursion) and log files.
-      if (entry.name === 'backups' || entry.name === 'errors.log' || entry.name === 'port.txt') continue;
+      if (NOT_BACKED_UP.includes(entry.name)) continue;
       const src = path.join(DATA_DIR, entry.name);
       const dst = path.join(target, entry.name);
       if (entry.isDirectory()) copyDirRecursive(src, dst);
@@ -2734,7 +2898,7 @@ app.post('/api/backups/:date/restore', (req, res) => {
     ensureDir(snapshotDir);
     const liveEntries = fs.readdirSync(DATA_DIR, { withFileTypes: true });
     for (const entry of liveEntries) {
-      if (entry.name === 'backups' || entry.name === 'errors.log' || entry.name === 'port.txt') continue;
+      if (NOT_BACKED_UP.includes(entry.name)) continue;
       const src = path.join(DATA_DIR, entry.name);
       const dst = path.join(snapshotDir, entry.name);
       if (entry.isDirectory()) copyDirRecursive(src, dst);

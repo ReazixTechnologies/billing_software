@@ -12,7 +12,7 @@
 export const LOYALTY_VERSION = 1;
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-const num = (v, d = 0) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? d : Number(v));
+export const num = (v, d = 0) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? d : Number(v));
 const posInt = (v, d = 0) => Math.max(0, Math.floor(num(v, d)));
 const optNum = (v) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
 
@@ -129,6 +129,9 @@ export const DEFAULT_LOYALTY_SETTINGS = {
   // full value, points pay part or all of it); see LOYALTY_PLAN.md 5.3.
   gstTreatment: 'payment',
   bill: { showEarned: true, showSlab: false, showBalance: true, showValue: true },
+  // The WhatsApp message after a bill. price: ₹ per message before GST;
+  // monthlyLimit: ₹ for all WhatsApp messages (null = none). OTPs always go.
+  messages: { earn: true, monthlyLimit: 300, price: 0.115 },
 };
 
 export const LOYALTY_PRESETS = {
@@ -184,6 +187,7 @@ export const normalizeLoyaltySettings = (raw) => {
     redeem: { ...d.redeem, ...(s.redeem || {}) },
     expiry: { ...d.expiry, ...(s.expiry || {}) },
     bill: { ...d.bill, ...(s.bill || {}) },
+    messages: { ...d.messages, ...(s.messages || {}) },
     slabSets: sets.map((set) => ({
       ...newSlabSet(), ...set,
       slabs: (Array.isArray(set?.slabs) ? set.slabs : []).map((sl) => {
@@ -829,6 +833,7 @@ export const validateLoyaltySettings = (settings) => {
   }
   if (posInt(s.redeem.step, 1) < 1) errors.push('"Redeem in steps of" must be 1 or more.');
   if (num(s.redeem.maxBillPercent) <= 0 || num(s.redeem.maxBillPercent) > 100) errors.push('"Most of a bill paid with points" must be 1 to 100%.');
+  if (num(s.messages.price) < 0 || num(s.messages.monthlyLimit) < 0) errors.push('WhatsApp message price and monthly limit cannot be below 0.');
   if (s.expiry.mode === 'date' && !/^\d{2}-\d{2}$/.test(String(s.expiry.date))) errors.push('Expiry date must be day and month, like 03-31.');
   return { errors, warnings };
 };

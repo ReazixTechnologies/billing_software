@@ -95,15 +95,27 @@ export default [
 </section>
 
 <section id="whatsapp">
-<h2>WhatsApp for the OTP</h2>
-<p>The code is sent from your shop's own WhatsApp Business number, straight from this computer to Meta. You need internet, a WhatsApp Business account with Meta, and a number on its <b>Cloud API</b>. Meta charges your account for each code.</p>
+<h2>Connecting WhatsApp</h2>
+<p>The redeem OTP and the points message are sent from your shop's own WhatsApp Business number, straight from this computer to Meta. You need internet, a WhatsApp Business account with Meta, and a number on its <b>Cloud API</b>. Meta charges your account for each message.</p>
 <ol>
   <li>In Meta's WhatsApp Manager, copy the <b>Phone number ID</b> and the <b>WhatsApp Business Account ID</b>, and make a permanent <b>access token</b> with the WhatsApp permissions.</li>
   <li>Open ${ui('Loyalty points')} → ${ui('WhatsApp')}, paste them and click ${ui('Connect')}. The app checks them with Meta before saving.</li>
-  <li>Click ${ui('Create the OTP message')}. Meta must approve it once; ${ui('Check')} shows where it stands.</li>
+  <li>Click ${ui('Create')} for the OTP message and for the points message. Meta must approve each one once; ${ui('Check')} shows where it stands.</li>
   <li>Send a test to your own phone.</li>
 </ol>
-<p>A code is good for 10 minutes. ${ui('Send again')} works after 45 seconds, up to 4 codes in 30 minutes. After 3 wrong codes that customer waits 30 minutes. The access token is kept locked on this computer and is not in your backup file, so on a new computer paste it again.</p>
+<p>A redeem code is good for 10 minutes. ${ui('Send again')} works after 45 seconds, up to 4 codes in 30 minutes. After 3 wrong codes that customer waits 30 minutes. The access token is kept locked on this computer and is not in your backup file, so on a new computer paste it again.</p>
+</section>
+
+<section id="messages">
+<h2>The WhatsApp message after a bill</h2>
+<p>When a bill gives points, the customer gets a WhatsApp message by itself: the points on this bill, the bill number and amount, and the balance with its value. The clerk does nothing extra. Switch it on or off under ${ui('WhatsApp message after a bill')} in the settings.</p>
+<ul>
+  <li>It goes about <b>a minute after the bill is last saved</b>, so a quick correction is included. Each bill sends one message. Bills you import with an old date send none.</li>
+  <li><b>No internet, or Offline mode on</b>: messages wait and go later. After 2 days a waiting message is given up. ${ui('Send again')} in the <b>WhatsApp</b> tab sends a failed one.</li>
+  <li>A small mark beside the bill number on the Dashboard shows waiting, sent or not sent. <b>Sent</b> means WhatsApp accepted it, not that the customer has read it.</li>
+  <li><b>Monthly limit</b>: points messages stop when the month's estimated cost reaches it. OTPs keep going. The estimate uses the price you enter, plus GST; your bill from Meta is the real figure.</li>
+  <li>A customer who wants no messages: open them in ${ui('Clients')} and untick <b>Send points messages on WhatsApp</b>. They still get the OTP when they redeem.</li>
+</ul>
 </section>
 
 <section id="report">

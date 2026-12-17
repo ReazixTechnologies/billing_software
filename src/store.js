@@ -714,8 +714,13 @@ export const sendLoyaltyOtp = (body) => apiFetch(`${API}/loyalty/otp/send`, { me
 export const verifyLoyaltyOtp = (body) => apiFetch(`${API}/loyalty/otp/verify`, { method: 'POST', body: JSON.stringify(body) });
 export const saveWhatsapp = (body) => apiFetch(`${API}/whatsapp/settings`, { method: 'POST', body: JSON.stringify(body) });
 export const removeWhatsapp = () => apiFetch(`${API}/whatsapp/settings`, { method: 'DELETE' });
-export const getWhatsappTemplate = () => apiFetch(`${API}/whatsapp/template`);
-export const createWhatsappTemplate = () => apiFetch(`${API}/whatsapp/template`, { method: 'POST', body: '{}' });
-export const testWhatsapp = (phone) => apiFetch(`${API}/whatsapp/test`, { method: 'POST', body: JSON.stringify({ phone }) });
+export const getWhatsappTemplate = (kind) => apiFetch(`${API}/whatsapp/template?kind=${kind}`);
+export const createWhatsappTemplate = (kind) => apiFetch(`${API}/whatsapp/template`, { method: 'POST', body: JSON.stringify({ kind }) });
+export const testWhatsapp = (phone, kind) => apiFetch(`${API}/whatsapp/test`, { method: 'POST', body: JSON.stringify({ phone, kind }) });
+// The automatic points message after a bill.
+export const getPointsMessages = () => apiFetch(`${API}/loyalty/messages`);
+export const getPointsMessagesByBill = () => apiFetch(`${API}/loyalty/messages/by-bill`);
+export const sendPointsMessageAgain = (billId) => apiFetch(`${API}/loyalty/messages/again`, { method: 'POST', body: JSON.stringify({ billId }) });
+export const setPointsMessagesOff = (phone, off) => apiFetch(`${API}/loyalty/messages/opt-out`, { method: 'POST', body: JSON.stringify({ phone, off }) });
 export const cancelLoyaltyRedeem = (ticket) => apiFetch(`${API}/loyalty/redeem/cancel`, { method: 'POST', body: JSON.stringify({ ticket }) });
 export const getLoyaltyReport = (from, to) => apiFetch(`${API}/loyalty/report?from=${encodeURIComponent(from || '')}&to=${encodeURIComponent(to || '')}`);

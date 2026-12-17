@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { FileText, Trash2, Plus, IndianRupee, Receipt, Edit3, TrendingUp, Search, Copy, X, CheckCircle, Clock, AlertTriangle, MessageCircle, Mail, StickyNote, Send, Package, Download, Printer, Ban, Undo2, Eye, QrCode, Upload } from 'lucide-react';
 import HelpButton from './HelpButton';
-import { getAllBills, saveBill, getAllProducts, applyStockChanges, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, getAllReceipts, markSavedPdfCancelled, getEnabledModules } from '../store';
+import { getAllBills, saveBill, getAllProducts, applyStockChanges, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, getAllReceipts, markSavedPdfCancelled, getEnabledModules, getPointsMessagesByBill } from '../store';
 import { formatCurrency, INVOICE_TYPES, getFYOptions, numberToWords, belongsToProfile, salesSign, isCancelledBill, markPaidPatch, markUnpaidPatch, stockEffect, appliedStock, stockDelta, SALES_INVOICE_TYPES, localToday, amountDue, paymentStatusFor, isModuleEnabled, TDS_SECTIONS, findLowStock, trackedStock } from '../utils';
 import { billInInr, billCurrency as fxBillCurrency, baseCurrencyOf } from '../utils/fx';
 import { withClientTds } from '../utils/tdsTcs';
@@ -16,6 +16,7 @@ import PrintPreviewModal from './PrintPreviewModal';
 import WelcomeCard from './WelcomeCard';
 import { toast } from './Toast';
 import { confirmAction } from './ConfirmModal';
+import PointsMessageMark from './PointsMessageMark';
 import { useCostCentres } from './useCostCentres';
 import { CostCentreFilter } from './CostCentrePicker';
 import { matchesCentre, centreFields, centreLabel, UNTAGGED } from '../utils/costCentres';
@@ -335,6 +336,20 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
   const [viewBill, setViewBill] = useState(null);
   // v1.10.83 (#111) - e-invoicing: problems after an export, results after an IRN import.
   const einvoiceOn = isModuleEnabled('einvoice', getEnabledModules());
+  // WhatsApp points messages by bill, refreshed while any is still waiting.
+  const loyaltyOn = isModuleEnabled('loyalty', getEnabledModules());
+  const [pointsMessages, setPointsMessages] = useState({});
+  useEffect(() => {
+    if (!loyaltyOn) return undefined;
+    let timer = null, live = true;
+    const load = () => getPointsMessagesByBill().then((r) => {
+      if (!live) return;
+      setPointsMessages(r);
+      if (Object.values(r).some((m) => m.status === 'waiting' || m.status === 'sending')) timer = setTimeout(load, 15000);
+    }).catch(() => { /* the list works without them */ });
+    load();
+    return () => { live = false; clearTimeout(timer); };
+  }, [loyaltyOn]);
   const [einvReport, setEinvReport] = useState(null);
   const irnFileRef = useRef(null);
   // v1.10.9 — receipt modal state. Opens automatically after
@@ -1805,7 +1820,8 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
                       </td>
                       {visibleColumns.date && <td className="text-muted">{new Date(bill.invoiceDate).toLocaleDateString('en-IN')}</td>}
                       {visibleColumns.invoice && <td><span className="invoice-badge">{bill.invoiceNumber}</span>
-                        {bill.einvoice?.irn && <span title={`IRN ${bill.einvoice.irn}`} style={{ marginLeft: 6, fontSize: '0.65rem', fontWeight: 700, color: '#059669' }}>IRN</span>}</td>}
+                        {bill.einvoice?.irn && <span title={`IRN ${bill.einvoice.irn}`} style={{ marginLeft: 6, fontSize: '0.65rem', fontWeight: 700, color: '#059669' }}>IRN</span>}
+                        <PointsMessageMark message={pointsMessages[bill.id]} /></td>}
                       {visibleColumns.type && <td><span className="type-badge">{(INVOICE_TYPES[bill.invoiceType || 'tax-invoice'])?.label}</span></td>}
                       {visibleColumns.client && <td className="font-medium td-client" title={bill.clientName}>
                         {bill.clientName}

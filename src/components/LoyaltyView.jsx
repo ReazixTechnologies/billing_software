@@ -468,6 +468,15 @@ function SettingsEditor({ initial, pinSet, onSaved, startDirty = false }) {
         </div>
       </Panel>
 
+      <Panel title="WhatsApp message after a bill" doc="loyalty#messages">
+        <label style={{ ...S.row, cursor: 'pointer', marginBottom: '0.75rem' }}><input type="checkbox" checked={!!s.messages.earn} onChange={(e) => patch('messages', { earn: e.target.checked })} /> Send the customer their points and balance, by itself</label>
+        <div style={S.grid}>
+          <Field label="Monthly limit for WhatsApp (₹)" hint="Points messages stop here. OTPs keep going."><Num value={shownOpt(s.messages.monthlyLimit)} onChange={(v) => patch('messages', { monthlyLimit: optVal(v) })} placeholder="No limit" /></Field>
+          <Field label="Price per points message (₹, before GST)" hint="Used for the estimate only. Check Meta's rate card."><Num value={s.messages.price} onChange={(v) => patch('messages', { price: v === '' ? '' : Number(v) })} step="0.001" /></Field>
+        </div>
+        <p style={S.hint}>It goes about a minute after the bill is last saved, once per bill, when your number is connected in the WhatsApp tab.</p>
+      </Panel>
+
       <Panel title="On the printed bill" doc="loyalty#bill">
         <div style={S.row}>
           {[['showEarned', 'Points earned'], ['showSlab', 'Slab name'], ['showBalance', 'Balance'], ['showValue', 'Value in ₹']].map(([k, l]) => (

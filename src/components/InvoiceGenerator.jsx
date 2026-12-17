@@ -878,7 +878,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
     if (sum.redeemed > 0) parts.push(`${sum.redeemed} ${word} used`);
     if (!parts.length && sum.reason) parts.push(`No ${word}: ${sum.reason}`);
     if (!parts.length) return;
-    toast(`${parts.join(', ')}. Balance ${sum.balance ?? '-'} ${word}${sum.balanceValue ? ` (₹${sum.balanceValue})` : ''}.`, sum.earned > 0 || sum.redeemed > 0 ? 'success' : 'info', 5000);
+    toast(`${parts.join(', ')}. Balance ${sum.balance ?? '-'} ${word}${sum.balanceValue ? ` (₹${sum.balanceValue})` : ''}.${sum.messageQueued ? ' The customer gets a WhatsApp message in about a minute.' : ''}`, sum.earned > 0 || sum.redeemed > 0 ? 'success' : 'info', 5000);
   };
   const [showClientModal, setShowClientModal] = useState(false);
   const [modalClient, setModalClient] = useState(null);
