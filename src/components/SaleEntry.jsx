@@ -7,12 +7,12 @@
 // (InvoiceGenerator passes it in), so numbering, stock, GST, payment, terms,
 // saving and printing are unchanged. Only the way the bill is typed differs.
 //
-// Keys: Enter moves Client Name -> Mobile -> GSTIN -> the first line, then
+// Keys: Enter moves Date -> Client Name -> Mobile -> GSTIN -> the first line, then
 // Product -> Qty -> Rate -> Disc% -> next line (1.0.11). In Product,
 // a barcode or item code adds that product at once; a name shows matches
 // (arrows to choose, Enter to pick). Enter on an empty Product line goes to
 // Save, which asks Paid / Unpaid and how the customer paid. F2 goes to the
-// client name, F9 opens the calculator. Ctrl+Delete removes the line.
+// client name, F8 to the discount on the whole bill, F9 opens the calculator. Ctrl+Delete removes the line.
 // Up/Down move between lines.
 import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { X, UserPlus, Calculator } from 'lucide-react';
@@ -39,7 +39,8 @@ export default function SaleEntry({
   items, products = [], taxInclusive, showGST,
   onItemChange, onPickProduct, onScan, onRemoveItem, onDoneItems,
   totals, onSave, onSavePrint, saving, shop, onMore, moreOpen,
-  attendedBy = '', onAttendedByChange, staffNames = [],
+  attendedBy = '', onAttendedByChange, staffNames = [], startAtDate = false,
+  billDiscount = '', billDiscountType = 'fixed', onBillDiscountChange, currencySymbol = '₹',
 }) {
   const rootRef = useRef(null);
   const wrapRef = useRef(null);
@@ -78,19 +79,34 @@ export default function SaleEntry({
     return () => ro.disconnect();
   }, [fitH]);
   const saveRef = useRef(null);
+  const dateRef = useRef(null);
+  const billDiscRef = useRef(null);
   const partyRef = useRef(null);
   const mobileRef = useRef(null);
   const gstinRef = useRef(null);
   const [calcOpen, setCalcOpen] = useState(false);
+  const [discText, setDiscText] = useState(null); // while typing, so "12." stays
   // F9 opens / closes the calculator, from anywhere on this screen.
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key !== 'F9' || e.ctrlKey || e.altKey || e.metaKey) return;
-      e.preventDefault();
-      setCalcOpen((v) => !v);
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === 'F9') { e.preventDefault(); setCalcOpen((v) => !v); }
+      // F8 - the discount on the whole bill.
+      if (e.key === 'F8' && !document.querySelector('.modal-overlay')) { e.preventDefault(); billDiscRef.current?.focus(); billDiscRef.current?.select(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  // A new bill starts at its date: Enter goes to the client name, then on.
+  // Left alone if a window is open or something is being typed already.
+  useEffect(() => {
+    if (!startAtDate) return undefined;
+    const t = setTimeout(() => {
+      if (document.querySelector('.modal-overlay') || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+      dateRef.current?.focus({ preventScroll: true });
+    }, 50);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [activeId, setActiveId] = useState(null);
   const [pick, setPick] = useState({ rowId: null, idx: 0 });
@@ -194,7 +210,8 @@ export default function SaleEntry({
   const rates = [...new Set(filled.map((i) => Number(i.taxPercent) || 0).filter((r) => r > 0))];
   const oneRate = rates.length === 1 ? rates[0] : null;
   const qtyTotal = filled.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
-  const discount = (Number(totals?.totalDiscount) || 0) + (Number(totals?.invoiceDiscountAmount) || 0);
+  const discount = Number(totals?.totalDiscount) || 0; // on the items; the whole bill's is under Bill Value
+  const billDiscountAmount = Number(totals?.invoiceDiscountAmount) || 0;
   // The bill in figures, MARG style: goods at their rates, less discount, the
   // taxable value, the GST (split by rate when there is more than one).
   const inclusive = !!(taxInclusive && showGST);
@@ -236,6 +253,12 @@ export default function SaleEntry({
     if (first) focusCell(first.id, 'product');
   };
   const plainEnter = (e) => e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent?.isComposing;
+  const onDateKey = (e) => {
+    if (!plainEnter(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    focusParty();
+  };
   const onMobileKey = (e) => {
     if (!plainEnter(e)) return;
     e.preventDefault();
@@ -278,7 +301,7 @@ export default function SaleEntry({
         <div className="se-field"><span className="se-label">Bill No.</span><span className="se-colon">:</span><span className="se-value se-big">{billNo || '-'}</span></div>
         <div className="se-field se-right">
           <span className="se-label">Date</span><span className="se-colon">:</span>
-          <input type="date" className="se-input se-big" value={date || ''} onChange={(e) => onDateChange(e.target.value)} disabled={readOnly} aria-label="Bill date" />
+          <input ref={dateRef} type="date" className="se-input se-big" value={date || ''} onKeyDown={onDateKey} onChange={(e) => onDateChange(e.target.value)} disabled={readOnly} aria-label="Bill date" />
         </div>
         <div className="se-field se-party">
           <button type="button" className="se-label se-linkish" data-shortcut="new" onClick={focusParty} title="Client name (F2)">Client Name <span className="se-fkey">F2</span></button>
@@ -410,6 +433,26 @@ export default function SaleEntry({
         </div>
         <div className="se-box se-totals">
           <div className="se-billvalue"><span>Bill Value</span><b data-se-total="">{money(totals?.total)}</b></div>
+          <div className="se-billdisc">
+            <span className="se-nowrap">Total Discount <span className="se-fkey">F8</span></span>
+            <span className="se-billdisc-in">
+              <input ref={billDiscRef} type="text" inputMode="decimal" autoComplete="off" value={discText ?? numText(billDiscount)} placeholder="0" disabled={readOnly || !onBillDiscountChange}
+                aria-label="Discount on the whole bill" title="Taken off the whole bill, after GST. The GST itself does not change; for a discount before GST use Disc% on the item."
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => {
+                  const v = e.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+                  setDiscText(v);
+                  onBillDiscountChange({ invoiceDiscountValue: Number(v) || 0 });
+                }}
+                onBlur={() => setDiscText(null)}
+                onKeyDown={(e) => { if (plainEnter(e)) { e.preventDefault(); e.stopPropagation(); saveRef.current?.focus(); } }} />
+              <select value={billDiscountType} disabled={readOnly || !onBillDiscountChange} aria-label="Discount in rupees or percent"
+                onChange={(e) => onBillDiscountChange({ invoiceDiscountType: e.target.value })}>
+                <option value="fixed">{currencySymbol}</option>
+                <option value="percent">%</option>
+              </select>
+            </span>
+          </div>
           {showGST && (totals?.isInterstate
             ? <div><span>IGST{oneRate ? ` ${oneRate}%` : ''}</span><span>{money(totals?.igst)}</span></div>
             : <>
@@ -422,18 +465,19 @@ export default function SaleEntry({
         </div>
         <div className="se-box se-totals">
           <div><span>VALUE OF GOODS</span><span data-se-goods="">{money(goodsValue)}</span></div>
-          <div><span>DISCOUNT</span><span>{discount ? `-${money(discount)}` : money(0)}</span></div>
+          <div><span>ITEM DISCOUNT</span><span>{discount ? `-${money(discount)}` : money(0)}</span></div>
           <div><span>{showGST ? 'TAXABLE VALUE' : 'NET VALUE'}</span><span>{money(totals?.taxableAmount)}</span></div>
           {showGST && byRate.length > 1 && byRate.map(([r, v]) => (
             <div key={r} className="se-dim"><span>GST {r}%</span><span>{money(v)}</span></div>
           ))}
           {showGST && <div><span>GST</span><span>{money(gstTotal)}</span></div>}
+          {billDiscountAmount > 0 && <div className="se-strong"><span>TOTAL DISCOUNT</span><span data-se-billdisc-amount="">-{money(billDiscountAmount)}</span></div>}
           {taxInclusive && showGST ? <div className="se-dim"><span>Rates include GST</span><span /></div> : null}
         </div>
       </div>
 
       <div className="se-keys">
-        <span><b>Enter</b> next</span><span><b>F2</b> client</span><span><b>F9</b> calculator</span><span><b>Ctrl+Del</b> remove line</span>
+        <span><b>Enter</b> next</span><span><b>F2</b> client</span><span><b>F8</b> discount</span><span><b>F9</b> calculator</span><span><b>Ctrl+Del</b> remove line</span>
         <span><b>Ctrl+S</b> save</span><span><b>F11</b> print</span><span><b>Shift+Enter</b> payment</span>
         <span className="se-actions">
           <button type="button" className="btn btn-secondary" aria-pressed={calcOpen} onClick={() => setCalcOpen((v) => !v)} title="Calculator (F9)">

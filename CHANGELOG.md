@@ -4,6 +4,37 @@ All notable changes to **Reazix Billing Software** are listed here.
 
 ---
 
+## [1.0.12] - 2026-12-13
+
+**Much faster printing, and a discount on the whole bill.**
+
+### How to update
+
+**Current version:** 1.0.11  →  **New version:** 1.0.12
+
+Click **Update** in the app's menu. Your invoices and settings are kept.
+If the Update button is still there afterwards, close the app fully (or
+restart the PC) and open it again: the update is already installed.
+
+### New
+- **Total Discount** on the Sale Entry screen, under Bill Value (F8): take
+  an amount or a percentage off the whole bill. It comes off after GST, so
+  the GST on the bill stays the same.
+
+### Better
+- **Save & Print is about five times faster** (about 20 seconds down to
+  under 4 on the same PC), with the same print quality. The copy for Saved
+  Invoices is no longer drawn a second time.
+- **Enter from the start of the bill:** a new bill opens on the date; Enter
+  goes to Client Name, Mobile, GSTIN, then the product.
+- Bill No., Date, Client Name, Mobile, GSTIN and Attended by are in bold.
+
+### Fixed
+- A discount on the whole bill stayed on for the next new bill too. It now
+  belongs to its own bill only.
+
+---
+
 ## [1.0.11] - 2026-12-13
 
 **Sale Entry: payment on Save, a calculator, and the GST in full.**

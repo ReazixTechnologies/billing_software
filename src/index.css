@@ -3737,7 +3737,7 @@ html:not([data-theme="dark"]) .welcome-card-close:hover { background: rgba(15, 2
 /* The key hints shrink so the buttons stay on one line with them. */
 .se-keys { flex-wrap: nowrap; }
 .se-keys > span:not(.se-actions) { white-space: nowrap; font-size: 0.74rem; }
-@media (max-width: 1500px) { .se-keys > span:not(.se-actions):nth-child(n+4) { display: none; } }
+@media (max-width: 1500px) { .se-keys > span:not(.se-actions):nth-child(n+5) { display: none; } }
 @media (max-width: 900px) { .se-keys { flex-wrap: wrap; } }
 .se-actions .btn { padding: 0.32rem 0.75rem; font-size: 0.85rem; white-space: nowrap; }
 .se-more-bar { display: flex; align-items: baseline; gap: 0.75rem; width: 100%; margin: 0 0 1rem; padding: 0.55rem 0.9rem;
@@ -3749,6 +3749,15 @@ html:not([data-theme="dark"]) .welcome-card-close:hover { background: rgba(15, 2
 /* A slimmer toolbar on the Sale Entry screen leaves the room to the bill. */
 .se-fkey { font-size: 0.72em; opacity: 0.75; margin-left: 0.15rem; }
 .se-strong { font-weight: 700; }
+.se-head .se-label, .se-head .se-value, .se-head .se-input { font-weight: 700; }
+.se-head .se-input::placeholder { font-weight: 400; }
+.se-billdisc { align-items: center; font-weight: 700; }
+.se-billdisc-in { display: inline-flex; align-items: center; gap: 0.35rem; }
+.se-nowrap { white-space: nowrap; }
+.se-billdisc-in input { width: 5rem; text-align: right; }
+.se-billdisc-in input, .se-billdisc-in select { font: inherit; color: var(--se-text); background: var(--se-grid);
+  border: 1px solid var(--se-line); border-radius: 5px; padding: 0.08rem 0.3rem; outline: none; }
+.se-billdisc-in input:focus, .se-billdisc-in select:focus { border-color: var(--se-label); box-shadow: 0 0 0 1px var(--se-label); }
 .se-root { position: relative; }
 /* Calculator (F9): floats over the grid, bottom right, above the totals. */
 .se-calc { position: absolute; right: 12px; bottom: 64px; z-index: 40; width: 236px; background: var(--se-panel);

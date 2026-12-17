@@ -23,6 +23,7 @@
 import { firefox } from 'playwright';
 import { spawn } from 'child_process';
 import { readFileSync } from 'fs';
+import { inflateSync } from 'zlib';
 import { PDFDocument } from 'pdf-lib';
 import { setTimeout as sleep } from 'timers/promises';
 import { activateForTest } from '../license-tool/reazix-license.mjs';
@@ -342,18 +343,28 @@ try {
   await page.evaluate(() => window.scrollTo(0, 0));
   await sleep(400);
 
-  // ERR-004/007 again, end to end: a real PDF must download, and its size
-  // is a proxy for whether the stylesheet made it into the render.
+  // ERR-004/007 again, end to end: a real PDF must download with the
+  // stylesheet in the render. The file size says nothing about that (since
+  // 1.0.12 an unstyled page is the bigger file), so look at the page itself:
+  // the design's light tints cover about 20% of it, and 0.1% when unstyled.
   let pdfBytes = 0;
+  let pdfTint = 0;
   try {
     const [dl] = await Promise.all([
       page.waitForEvent('download', { timeout: 60_000 }),
       page.getByRole('button', { name: /save & download/i }).first().click(),
     ]);
-    const { statSync } = await import('fs');
-    pdfBytes = statSync(await dl.path()).size;
-  } catch { /* leaves pdfBytes 0 → fails below */ }
-  check('PDF downloads and is styled', pdfBytes > 300_000, `${pdfBytes} bytes`);
+    const file = readFileSync(await dl.path());
+    pdfBytes = file.length;
+    const text = file.toString('latin1');
+    const at = text.indexOf('/Subtype /Image');
+    const start = text.indexOf('stream\n', at) + 7;
+    const px = inflateSync(file.subarray(start, start + Number(/\/Length (\d+)/.exec(text.slice(at, start))[1])));
+    let tinted = 0;
+    for (let i = 0; i < px.length; i += 3) { const m = Math.min(px[i], px[i + 1], px[i + 2]); if (m >= 225 && m < 250) tinted += 1; }
+    pdfTint = (tinted * 300) / px.length;
+  } catch (err) { console.log(`    PDF check: ${err.message}`); /* leaves 0 → fails below */ }
+  check('PDF downloads and is styled', pdfBytes > 50_000 && pdfTint > 5, `${pdfBytes} bytes, ${pdfTint.toFixed(1)}% tinted`);
 
   check('no CSP violations during PDF generation', cspViolations.length === 0,
     cspViolations[0]?.slice(0, 400) || '');
@@ -1815,6 +1826,18 @@ try {
     check('1.0.11 Sale Entry: Client Name and Attended by, F9 calculator (200*18% = 36), Total GST in the totals',
       calcVal === '36' && calcClosed && /Client Name/.test(labels) && /Attended by/.test(labels) && !/Address/.test(labels) && (!gstOn || gstShown !== 'none'),
       JSON.stringify({ calcVal, calcClosed, gstOn, gstShown, labels: labels.replace(/\s+/g, ' ').slice(0, 120) }));
+    // 1.0.12: F8, the discount on the whole bill, in rupees and in percent; then none, for the checks below.
+    const seTotal = async () => Number((await page.locator('[data-se-total]').innerText()).replace(/,/g, ''));
+    const discIn = page.locator('[aria-label="Discount on the whole bill"]');
+    const discKind = page.locator('[aria-label="Discount in rupees or percent"]');
+    const t0 = await seTotal();
+    await page.keyboard.press('F8'); await page.keyboard.type('100'); await sleep(300);
+    const tFixed = await seTotal();
+    await discKind.selectOption('percent'); await discIn.fill('10'); await sleep(300);
+    const tPct = await seTotal();
+    await discKind.selectOption('fixed'); await discIn.fill('0'); await sleep(300);
+    check('1.0.12 Sale Entry: Total Discount (F8) comes off the whole bill, in rupees or percent',
+      Math.abs(t0 - 100 - tFixed) < 0.01 && Math.abs(t0 * 0.9 - tPct) <= 1 && await seTotal() === t0, JSON.stringify({ t0, tFixed, tPct }));
     // Save: the bill is stored like any other, and a blank bill is ready for the next customer.
     await page.locator('[data-sale-entry] [data-se-save]').click();
     await sleep(500);

@@ -12,6 +12,7 @@ import { openWhatsAppShare } from '../utils/share';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { useCostCentres } from './useCostCentres';
 import SaleEntry from './SaleEntry';
+import { canvasToPdfImage } from '../utils/pdfImage';
 import { SePayDialog } from './SaleEntryParts';
 import { CostCentreSelect } from './CostCentrePicker';
 import { centreFields } from '../utils/costCentres';
@@ -188,7 +189,9 @@ const DEFAULT_OPTIONS = {
 // the server), so these are taken out whenever options are saved as, or read
 // from, the defaults - as paymentAccountSnapshot already is.
 // v1.10.83 - tdsRecorded (TDS recorded with a payment) is per-invoice too.
-const LUT_OPTION_KEYS = ['isLUT', 'lutArn', 'lutFy', 'lutManual', 'tdsRecorded'];
+// 1.0.12 - so is the discount on the whole bill: it used to stay on for the
+// next customer's bill.
+const LUT_OPTION_KEYS = ['isLUT', 'lutArn', 'lutFy', 'lutManual', 'tdsRecorded', 'invoiceDiscountValue', 'invoiceDiscountType'];
 // v1.10.83 - order-detail boxes that only goods use (hidden on a services invoice).
 const GOODS_ONLY_DETAILS = ['vehicleNo', 'deliveryNote', 'deliveryNoteDate', 'dispatchDocNo', 'dispatchedThrough', 'destination', 'deliveryTerms'];
 const stripLutOptions = (o) => { LUT_OPTION_KEYS.forEach((k) => { delete o[k]; }); return o; };
@@ -2922,7 +2925,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
     if (fitsOnePage) {
       // Single-page fits — no cropping needed. Page 1 has no header/footer
       // bands so we can use the full page height (no v1.10.45 reserve).
-      const mainImg = mainCanvas.toDataURL(imgFormat === 'PNG' ? 'image/png' : 'image/jpeg', jpegQuality);
+      const main = await canvasToPdfImage(mainCanvas, imgFormat, jpegQuality);
       const fit = paperCfg.kind === 'thermal' ? 1 : Math.min(1, contentHeightFull / scaledImgHeight);
       const finalH = paperCfg.kind === 'thermal' ? Math.min(scaledImgHeight, contentHeightFull) : scaledImgHeight * fit;
       const finalW = contentWidth * fit;
@@ -2948,8 +2951,8 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
           compress: true,
         });
       }
-      pdf.addImage(mainImg, imgFormat, finalX, contentYOffset, finalW, finalH, undefined, 'MEDIUM');
-      pageRecipes.push({ img: mainImg, y: contentYOffset, h: finalH, x: finalX, w: finalW });
+      pdf.addImage(main.img, main.format, finalX, contentYOffset, finalW, finalH, undefined, 'MEDIUM');
+      pageRecipes.push({ ...main, y: contentYOffset, h: finalH, x: finalX, w: finalW });
     } else {
       // v1.10.8 multi-page path — snap page breaks to safe DOM row boundaries.
       //
@@ -3018,12 +3021,12 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, tmp.width, cropHeight);
         ctx.drawImage(mainCanvas, 0, -start);
-        const pageImg = tmp.toDataURL(imgFormat === 'PNG' ? 'image/png' : 'image/jpeg', jpegQuality);
+        const page = await canvasToPdfImage(tmp, imgFormat, jpegQuality);
         const pageMmHeight = (cropHeight * contentWidth) / mainCanvas.width;
         if (i > 0) pdf.addPage();
         const yForThisPage = contentYOffset + (i > 0 ? pageHeaderReserve : 0);
-        pdf.addImage(pageImg, imgFormat, contentXOffset, yForThisPage, contentWidth, pageMmHeight, undefined, 'MEDIUM');
-        pageRecipes.push({ img: pageImg, y: yForThisPage, h: pageMmHeight, x: contentXOffset, w: contentWidth });
+        pdf.addImage(page.img, page.format, contentXOffset, yForThisPage, contentWidth, pageMmHeight, undefined, 'MEDIUM');
+        pageRecipes.push({ ...page, y: yForThisPage, h: pageMmHeight, x: contentXOffset, w: contentWidth });
       }
     }
 
@@ -3040,11 +3043,11 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
         ...captureOptions(pageEl),
         onclone: (cd) => { cd.querySelectorAll('*').forEach(n => { n.style.letterSpacing = '0px'; n.style.wordSpacing = '0px'; }); }
       });
-      const extraImg = c.toDataURL(imgFormat === 'PNG' ? 'image/png' : 'image/jpeg', jpegQuality);
+      const extra = await canvasToPdfImage(c, imgFormat, jpegQuality);
       const extraH = Math.min((c.height * pdfWidth) / c.width, extraMaxH);
       pdf.addPage();
-      pdf.addImage(extraImg, imgFormat, 0, extraYOffset, pdfWidth, extraH, undefined, 'MEDIUM');
-      pageRecipes.push({ img: extraImg, y: extraYOffset, h: extraH });
+      pdf.addImage(extra.img, extra.format, 0, extraYOffset, pdfWidth, extraH, undefined, 'MEDIUM');
+      pageRecipes.push({ ...extra, y: extraYOffset, h: extraH });
     }
 
     // v1.10.3 — scalerEl restoration moved to outer buildPDF's `finally`
@@ -3076,7 +3079,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
           pdf.addPage();
           // v1.10.9 — margins carry through to duplicated copies via
           // recipe.x/w (fallback to 0/pdfWidth for legacy shapes).
-          pdf.addImage(recipe.img, imgFormat,
+          pdf.addImage(recipe.img, recipe.format,
             recipe.x ?? 0, recipe.y,
             recipe.w ?? pdfWidth, recipe.h,
             undefined, 'MEDIUM');
@@ -3534,7 +3537,17 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
     return no;
   };
 
-  // Prints what the preview shows. Returns true when it was sent to print.
+  // 1.0.12 - the PDF made for the printer can also be the copy kept in Saved
+  // Invoices (it used to be drawn twice), unless that copy must differ: a
+  // REPRINT stamp on the print, or the small "draft" file size.
+  const printAlsoArchives = () => {
+    const ps = getPrintSettings();
+    const stamped = ps.reprintLabelEnabled && Number(editingBill?.printedCount) > 0;
+    return !stamped && ps.pdfQuality !== 'draft';
+  };
+
+  // Prints what the preview shows. Once it was sent to print, returns the PDF
+  // that was printed (or true when a receipt printed without one).
   const printPreview = () => withPreviewOnScreen(async () => {
     try {
       // Settings › Print & PDF › Print without the dialog: straight to the
@@ -3550,7 +3563,7 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
           toast(`${err.message} Opening the print window instead.`, 'warning');
           printViaIframe(blob);
         }
-        return true;
+        return blob;
       }
       // v1.10.42 — Thermal + user hasn't opted out of direct print?
       // Try the vector-HTML path first. If the browser blocks it
@@ -3560,9 +3573,9 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
         const ok = await printThermalViaHtml();
         if (ok) return true;
       }
-      const pdf = await buildPDF({ forPrint: true });
-      printViaIframe(pdf.output('blob'));
-      return true;
+      const blob = (await buildPDF({ forPrint: true })).output('blob');
+      printViaIframe(blob);
+      return blob;
     } catch (err) {
       console.error('Print failed', err);
       toast('Print failed — try Download PDF instead', 'error');
@@ -3585,8 +3598,9 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
       // stamped copy there is left alone.
       if (printed && !(readOnlyDoc && editingBill?.status === 'cancelled')) {
         try {
-          const pdf = await withPreviewOnScreen(() => buildPDF({ archive: true }));
-          await saveToInvoicesFolder(pdf.output('blob'), `${typeConfig.prefix}_${String(saved).replace(/\//g, '-')}.pdf`);
+          const copy = printed instanceof Blob && printAlsoArchives() ? printed
+            : (await withPreviewOnScreen(() => buildPDF({ archive: true }))).output('blob');
+          await saveToInvoicesFolder(copy, `${typeConfig.prefix}_${String(saved).replace(/\//g, '-')}.pdf`);
         } catch (err) {
           console.error('Saving the printed invoice PDF failed:', err);
           toast('Printed, but its PDF could not be saved in Saved Invoices. Use Save & Download.', 'warning');
@@ -4643,6 +4657,11 @@ export default function InvoiceGenerator({ onBack, onStartNew, profile: profileP
               onRemoveItem={removeItem}
               onDoneItems={() => { setSeMore(true); setTimeout(jumpPastItems, 60); return true; }}
               totals={totals}
+              startAtDate={!editingBill}
+              billDiscount={invoiceOptions.invoiceDiscountValue || ''}
+              billDiscountType={invoiceOptions.invoiceDiscountType === 'percent' ? 'percent' : 'fixed'}
+              currencySymbol={currencySymbolFor(invoiceOptions.currency)}
+              onBillDiscountChange={(patch) => setInvoiceOptions(prev => ({ ...prev, ...patch }))}
               onSave={() => askPayment(false)}
               onSavePrint={() => askPayment(true)}
               attendedBy={details.attendedBy || ''}
