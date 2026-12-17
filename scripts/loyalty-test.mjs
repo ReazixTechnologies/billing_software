@@ -269,6 +269,18 @@ ok(tooMuch.error, 'more than the balance: refused even with approval');
 const cancelRedeem = apply({ ...pay(30), status: 'cancelled' }, { settings: fixedOwner });
 ok(!cancelRedeem.error && cancelRedeem.entries.some((e) => e.type === 'redeem-reverse'), 'bill with points cancelled: points go back');
 
+console.log('\nThe shop changes what a point is worth');
+ledger = [E('earn', 640, '2026-12-01')];
+apply(pay(50), { settings: fixedOwner, ticket: { phone: P, points: 500, approvedBy: 'otp' } });
+const worth = (pointValue) => S({ ...fixedOwner, redeem: { ...fixedOwner.redeem, pointValue } });
+for (const v of [0.05, 1]) {
+  const r = apply(pay(50), { settings: worth(v) });
+  eq([r.error, r.entries.length], ['', 0], `an old bill saved again when 1 point = ₹${v}: same points, no approval`);
+}
+const lessNow = apply(pay(30), { settings: worth(1) });
+eq([lessNow.error, lessNow.applied.redeemed], ['', 300], '...and changed to use less: points go back at the old value');
+eq(apply({ ...pay(30), status: 'cancelled' }, { settings: worth(1) }).entries.filter((e) => e.type === 'redeem-reverse').map((e) => [e.points, e.value]), [[300, 30]], '...and cancelled: the rest go back, worth what they paid');
+
 console.log('\nChecking settings');
 eq(validateLoyaltySettings(owner).errors, [], 'your example is fine');
 ok(validateLoyaltySettings(S({ slabSets: oneSet([rangeSlab('bad', 0, null, 50, 10)]) })).errors.length, 'min above max: error');

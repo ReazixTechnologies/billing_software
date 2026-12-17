@@ -9,7 +9,7 @@ export const SITE = {
   // social previews and llms.txt, which all need full addresses.
   url: 'https://billing.reazix.com/help/',
   publisher: { name: 'Reazix', url: 'https://reazix.com' },
-  version: '1.0.0',
+  version: '2.0.1',
   email: 'contact@reazix.com',
   updateYears: 3,
   // Always the newest release (billing.reazix.com keeps this name current).

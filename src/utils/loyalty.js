@@ -598,12 +598,24 @@ export const billState = (ledger, billId) => {
   let prior = null;
   for (const e of ledger || []) {
     if (e.billId !== billId) continue;
-    const s = byPhone[e.phone] || (byPhone[e.phone] = { earn: 0, redeem: 0 });
+    const s = byPhone[e.phone] || (byPhone[e.phone] = { earn: 0, redeem: 0, redeemValue: 0 });
     if (e.type === 'earn' || e.type === 'earn-reverse') s.earn += num(e.points);
-    if (e.type === 'redeem' || e.type === 'redeem-reverse') s.redeem += num(e.points);
+    if (e.type === 'redeem' || e.type === 'redeem-reverse') {
+      s.redeem += num(e.points);
+      s.redeemValue += e.type === 'redeem' ? num(e.value) : -num(e.value);
+    }
     if ((e.type === 'earn' || e.type === 'earn-reverse') && e.draw) prior ={ slabSet: e.slabSet, slab: e.slab, drawn: e.draw.drawn, lucky: !!e.draw.lucky, amount: e.draw.amount, at: e.at };
   }
   return { byPhone, prior };
+};
+
+// Points for the rupees a bill pays with points. What it already used keeps the
+// point value of that day, so a bill can still be changed after the shop gives
+// points another value; only what is added now goes at today's value.
+const redeemPointsFor = (value, have, settings) => {
+  const had = have && have.redeem < 0 && have.redeemValue > 0 ? have.redeemValue : 0;
+  const kept = Math.min(value, had);
+  return (kept > 0 ? Math.round((kept * -have.redeem) / had) : 0) + pointsForValue(r2(value - kept), settings);
 };
 
 // The customer's history that the limits and "new / returning" need, not
@@ -677,7 +689,7 @@ export const reconcileBill = (bill, settings, opts = {}) => {
       }
     } else if (phone && BILL_TYPES_EARNING.includes(type)) {
       redeemValue = loyaltyPaid(bill);
-      const redeemPoints = pointsForValue(redeemValue, s);
+      const redeemPoints = redeemPointsFor(redeemValue, state.byPhone[phone], s);
       const stats = customerStats(ledger, phone, billId, date);
       const res = pointsForBill(bill, s, { ...stats, products: opts.products, rng: opts.rng, hour: opts.hour ?? now.getHours(), prior: state.prior });
       let earn = res.points;
@@ -688,6 +700,8 @@ export const reconcileBill = (bill, settings, opts = {}) => {
     }
   }
 
+  // The rupees paid with points on this bill now, for one customer.
+  const redeemValueFor = (p) => (p === phone && want[p]?.redeem ? redeemValue : 0);
   const entries = [];
   const phones = new Set([...Object.keys(state.byPhone), ...Object.keys(want)]);
   let redeemNeeded = 0;
@@ -724,7 +738,7 @@ export const reconcileBill = (bill, settings, opts = {}) => {
       entries.push({
         id: newEntryId(), at, date, phone: p, billId, invoiceNumber: bill.invoiceNumber || billId, by: opts.by || '',
         type: dRedeem < 0 ? 'redeem' : 'redeem-reverse', points: dRedeem,
-        value: pointsValue(Math.abs(dRedeem), s),
+        value: r2(Math.abs(redeemValueFor(p) - (have.redeemValue || 0))),
         note: dRedeem < 0 ? '' : removed ? 'Bill deleted' : cancelled ? 'Bill cancelled' : 'Bill changed',
         ...(dRedeem < 0 ? { approvedBy: opts.ticket?.approvedBy || '' } : {}),
       });
