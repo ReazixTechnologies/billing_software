@@ -277,8 +277,12 @@ try {
     (await gstinBox.inputValue()) === '29BBBBB1111B2Z2',
     await gstinBox.inputValue());
 
-  await page.keyboard.press('Escape');
-  await sleep(600);
+  // Newer Firefox (159) closes the open suggestion list with the first Esc and
+  // the window with the second; older ones did both at once.
+  for (let i = 0; i < 2 && await page.locator('.modal-overlay').count(); i++) {
+    await page.keyboard.press('Escape');
+    await sleep(600);
+  }
 
   // ---- Invoice preview + PDF --------------------------------------------
   await page.getByText('New Invoice', { exact: false }).first().click();
